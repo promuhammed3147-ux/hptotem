@@ -1,0 +1,18 @@
+{
+  "schemaVersion": 1,
+  "id": "hptotem",
+  "version": "${version}",
+  "name": "HP Totem",
+  "description": "Equips a totem when health drops below a set value and restores your previous offhand item when health recovers.",
+  "authors": [],
+  "environment": "client",
+  "entrypoints": {
+    "client": ["com.example.hptotem.HpTotemClient"]
+  },
+  "depends": {
+    "fabricloader": ">=0.15.0",
+    "minecraft": "~1.21",
+    "java": ">=21",
+    "fabric-api": "*"
+  }
+}
