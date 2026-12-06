@@ -8,7 +8,8 @@ import net.minecraft.screen.PlayerScreenHandler;
 import net.minecraft.screen.slot.SlotActionType;
 
 public class HpTotemClient implements ClientModInitializer {
-    static final float THRESHOLD = 8.0f;
+    static final float THRESHOLD = 18.0f;
+
     private int savedSlot = -1;
 
     @Override
@@ -22,17 +23,20 @@ public class HpTotemClient implements ClientModInitializer {
             PlayerScreenHandler handler = p.playerScreenHandler;
             float hp = p.getHealth();
 
-            if (hp <= THRESHOLD && savedSlot == -1
-                    && !p.getOffHandStack().isOf(Items.TOTEM_OF_UNDYING)) {
-                for (int i = 9; i <= 44; i++) {
-                    if (handler.getSlot(i).getStack().isOf(Items.TOTEM_OF_UNDYING)) {
-                        client.interactionManager.clickSlot(
-                                handler.syncId, i, 40, SlotActionType.SWAP, p);
-                        savedSlot = i;
-                        break;
+            if (hp < THRESHOLD) {
+                if (!p.getOffHandStack().isOf(Items.TOTEM_OF_UNDYING)) {
+                    for (int i = 9; i <= 44; i++) {
+                        if (handler.getSlot(i).getStack().isOf(Items.TOTEM_OF_UNDYING)) {
+                            client.interactionManager.clickSlot(
+                                    handler.syncId, i, 40, SlotActionType.SWAP, p);
+                            if (savedSlot == -1) {
+                                savedSlot = i;
+                            }
+                            break;
+                        }
                     }
                 }
-            } else if (hp > THRESHOLD && savedSlot != -1) {
+            } else if (savedSlot != -1) {
                 client.interactionManager.clickSlot(
                         handler.syncId, savedSlot, 40, SlotActionType.SWAP, p);
                 savedSlot = -1;
