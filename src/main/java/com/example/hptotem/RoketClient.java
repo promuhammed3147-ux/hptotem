@@ -10,7 +10,7 @@ import net.minecraft.item.Items;
 import net.minecraft.text.Text;
 import net.minecraft.util.Hand;
 
-public class RocketClient implements ClientModInitializer {
+public class RoketClient implements ClientModInitializer {
     private boolean enabled = false;
 
     @Override
