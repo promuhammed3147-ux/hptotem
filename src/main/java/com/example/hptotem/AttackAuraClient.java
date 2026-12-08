@@ -78,7 +78,7 @@ public class AttackAuraClient implements ClientModInitializer {
 
         if (!enabled) return;
 
-        // Sadece oyunculari hedef al
+        // Sadece oyunculari hedef al (3 blok menzil)
         Entity target = client.world.getEntitiesByClass(PlayerEntity.class, p.getBoundingBox().expand(3.0), entity -> 
             entity != p && entity.isAlive() && !(entity instanceof ArmorStandEntity) && !((PlayerEntity) entity).isSpectator() && !((PlayerEntity) entity).isCreative()
         ).stream().min(Comparator.comparingDouble(p::squaredDistanceTo)).orElse(null);
@@ -95,19 +95,18 @@ public class AttackAuraClient implements ClientModInitializer {
             p.setYaw(yaw);
             p.setPitch(pitch);
 
-            // Duvar arkasindan vurmayi engelle (Raycast)
+            // Duvar arkasindan vurmayi engelle (Raycast - 1.21 uyumlu)
             Vec3d eyePos = p.getEyePos();
             Vec3d targetPos = target.getEyePos();
             HitResult hitResult = client.world.raycast(new RaycastContext(eyePos, targetPos, RaycastContext.ShapeType.COLLIDER, RaycastContext.FluidHandling.NONE, p));
             
-            // Eger raycast hedefe ulastiysa (duvar yoksa)
-            if (hitResult.getType() == HitResult.Type.MISS) {
-                // Vurus hizi (cooldown) hazirsa vur
-                if (p.getAttackCooldownProgress(0.5f) >= 0.95f) {
+            // Eger raycast hedefe ulastiysa (arada duvar yoksa) veya menzil cok yakinsa vur
+            if (hitResult.getType() == HitResult.Type.MISS || hitResult.getPos().squaredDistanceTo(targetPos) < 1.0) {
+                if (p.getAttackCooldownProgress(0.5f) >= 0.9f) {
                     client.interactionManager.attackEntity(p, target);
                     p.swingHand(Hand.MAIN_HAND);
                 }
             }
         }
     }
-    }
+}
