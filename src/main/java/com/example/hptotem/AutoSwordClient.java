@@ -96,7 +96,10 @@ public class AutoSwordClient implements ClientModInitializer {
             target = living;
         }
 
-        if (target != null && !p.isUsingItem()) {
+        // Sadece adama vurdugumuzda (saldiri tusuna basiliyken) eşya degissin
+        boolean attacking = client.options.attackKey.isPressed();
+
+        if (target != null && attacking && !p.isUsingItem()) {
             holdTimer = HOLD_TICKS;
             boolean wantAxe = shield && target.isBlocking();
             ItemStack held = inv.getStack(inv.selectedSlot);
