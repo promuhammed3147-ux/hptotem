@@ -4,9 +4,11 @@ import net.fabricmc.api.ClientModInitializer;
 import net.fabricmc.fabric.api.client.command.v2.ClientCommandManager;
 import net.fabricmc.fabric.api.client.command.v2.ClientCommandRegistrationCallback;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
+import net.fabricmc.fabric.api.event.player.AttackEntityCallback;
 import net.fabricmc.loader.api.FabricLoader;
 import net.minecraft.client.MinecraftClient;
 import net.minecraft.client.network.ClientPlayerEntity;
+import net.minecraft.entity.Entity;
 import net.minecraft.entity.LivingEntity;
 import net.minecraft.entity.decoration.ArmorStandEntity;
 import net.minecraft.entity.player.PlayerInventory;
@@ -15,7 +17,10 @@ import net.minecraft.item.ItemStack;
 import net.minecraft.item.Items;
 import net.minecraft.registry.tag.ItemTags;
 import net.minecraft.text.Text;
+import net.minecraft.util.ActionResult;
+import net.minecraft.util.Hand;
 import net.minecraft.util.hit.EntityHitResult;
+import net.minecraft.world.World;
 
 import java.io.InputStream;
 import java.io.OutputStream;
@@ -32,6 +37,7 @@ public class AutoSwordClient implements ClientModInitializer {
         Items.NETHERITE_AXE, Items.DIAMOND_AXE, Items.IRON_AXE,
         Items.STONE_AXE, Items.GOLDEN_AXE, Items.WOODEN_AXE
     };
+    private static final int HOLD_TICKS = 4; // Vurustan sonra eski esyaya donmesi icin gereken tick
 
     private boolean enabled = true;
     private boolean shield = true;
@@ -45,6 +51,33 @@ public class AutoSwordClient implements ClientModInitializer {
     public void onInitializeClient() {
         configPath = FabricLoader.getInstance().getConfigDir().resolve("autosword.properties");
         load();
+
+        // Triggerbot veya normal sol tik farketmeksizin "VURUS" anini yakalayan event
+        AttackEntityCallback.EVENT.register((player, world, hand, entity, hitResult) -> {
+            if (world.isClient() && enabled && entity instanceof LivingEntity living && !(entity instanceof ArmorStandEntity)) {
+                ClientPlayerEntity p = (ClientPlayerEntity) player;
+                PlayerInventory inv = p.getInventory();
+
+                if (!p.isUsingItem()) {
+                    holdTimer = HOLD_TICKS;
+                    boolean wantAxe = shield && living.isBlocking();
+                    ItemStack held = inv.getStack(inv.selectedSlot);
+                    boolean ok = wantAxe ? held.isIn(ItemTags.AXES) : held.isIn(ItemTags.SWORDS);
+
+                    if (!ok) {
+                        int slot = wantAxe ? findAxe(inv) : findSword(inv);
+                        if (slot != -1 && slot != inv.selectedSlot) {
+                            if (restoreSlot == -1) {
+                                restoreSlot = inv.selectedSlot;
+                            }
+                            currentSlot = slot;
+                            inv.selectedSlot = slot;
+                        }
+                    }
+                }
+            }
+            return ActionResult.PASS;
+        });
 
         ClientTickEvents.END_CLIENT_TICK.register(this::tick);
 
@@ -84,44 +117,11 @@ public class AutoSwordClient implements ClientModInitializer {
         // Oyuncu elle baska slota gectiyse zorla geri dondurmeyi birak
         if (restoreSlot != -1 && inv.selectedSlot != currentSlot) {
             reset();
+            return;
         }
 
-        LivingEntity target = null;
-        // Ekranda menu yoksa ve hedefe bakiyorsak (Triggerbot'un vurma anı)
-        if (enabled
-                && client.currentScreen == null
-                && client.crosshairTarget instanceof EntityHitResult hit
-                && hit.getEntity() instanceof LivingEntity living
-                && !(living instanceof ArmorStandEntity)) {
-            
-            // Hedefin bize olan uzakligini kontrol et (Triggerbot genelde 3 bloktan vurur)
-            double dist = p.squaredDistanceTo(living);
-            if (dist <= 9.0) { 
-                target = living;
-            }
-        }
-
-        if (target != null) {
-            // Hedefe bakiyoruz ve menzildeyiz. Esya degistirme suresini uzat (vurus bitene kadar bekle)
-            holdTimer = 10; 
-            
-            // Adam kalkan tutuyorsa balta, tutmuyorsa kiliç
-            boolean wantAxe = shield && target.isBlocking();
-            ItemStack held = inv.getStack(inv.selectedSlot);
-            boolean ok = wantAxe ? held.isIn(ItemTags.AXES) : held.isIn(ItemTags.SWORDS);
-            
-            if (!ok) {
-                int slot = wantAxe ? findAxe(inv) : findSword(inv);
-                if (slot != -1 && slot != inv.selectedSlot) {
-                    if (restoreSlot == -1) {
-                        restoreSlot = inv.selectedSlot; // Ilk esyamizi hatirla
-                    }
-                    currentSlot = slot;
-                    inv.selectedSlot = slot; // Aninda degistir
-                }
-            }
-        } else if (restoreSlot != -1) {
-            // Hedef yoksa veya menzilden ciktik, sayaci dusur ve eski esyaya don
+        // Vurus yapildiysa sayaci dusur, bitince eski esyaya don
+        if (restoreSlot != -1 && holdTimer > 0) {
             holdTimer--;
             if (holdTimer <= 0) {
                 inv.selectedSlot = restoreSlot;
