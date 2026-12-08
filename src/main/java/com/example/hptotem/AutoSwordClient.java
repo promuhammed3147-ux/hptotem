@@ -35,13 +35,11 @@ public class AutoSwordClient implements ClientModInitializer {
 
     private boolean enabled = true;
     private boolean shield = true;
-    private int switchDelay = 1; // Kac tick sonra esya degissin (1 tick = 0.05 saniye)
     private Path configPath;
 
     private int restoreSlot = -1;
     private int currentSlot = -1;
     private int holdTimer = 0;
-    private int delayTimer = 0;
 
     @Override
     public void onInitializeClient() {
@@ -54,7 +52,7 @@ public class AutoSwordClient implements ClientModInitializer {
             dispatcher.register(ClientCommandManager.literal("autosword")
                 .executes(ctx -> {
                     ctx.getSource().sendFeedback(Text.literal(
-                        "AutoSword: " + onoff(enabled) + " | kalkan/balta: " + onoff(shield) + " | gecikme: " + switchDelay + " tick"));
+                        "AutoSword: " + onoff(enabled) + " | Kalkan->Balta: " + onoff(shield)));
                     return 1;
                 })
                 .then(ClientCommandManager.literal("toggle").executes(ctx -> {
@@ -66,16 +64,9 @@ public class AutoSwordClient implements ClientModInitializer {
                 .then(ClientCommandManager.literal("shield").executes(ctx -> {
                     shield = !shield;
                     save();
-                    ctx.getSource().sendFeedback(Text.literal("Kalkan/balta: " + onoff(shield)));
+                    ctx.getSource().sendFeedback(Text.literal("Kalkan->Balta: " + onoff(shield)));
                     return 1;
-                }))
-                .then(ClientCommandManager.literal("delay").then(ClientCommandManager.argument("ticks", com.mojang.brigadier.arguments.IntegerArgumentType.integer(0, 20)).executes(ctx -> {
-                    switchDelay = com.mojang.brigadier.arguments.IntegerArgumentType.getInteger(ctx, "ticks");
-                    save();
-                    ctx.getSource().sendFeedback(Text.literal("Gecikme: " + switchDelay + " tick olarak ayarlandi."));
-                    return 1;
-                })))
-            ));
+                }))));
     }
 
     private String onoff(boolean b) {
@@ -90,49 +81,51 @@ public class AutoSwordClient implements ClientModInitializer {
         }
         PlayerInventory inv = p.getInventory();
 
+        // Oyuncu elle baska slota gectiyse zorla geri dondurmeyi birak
         if (restoreSlot != -1 && inv.selectedSlot != currentSlot) {
             reset();
         }
 
         LivingEntity target = null;
+        // Ekranda menu yoksa ve hedefe bakiyorsak (Triggerbot'un vurma anı)
         if (enabled
                 && client.currentScreen == null
                 && client.crosshairTarget instanceof EntityHitResult hit
                 && hit.getEntity() instanceof LivingEntity living
                 && !(living instanceof ArmorStandEntity)) {
-            target = living;
+            
+            // Hedefin bize olan uzakligini kontrol et (Triggerbot genelde 3 bloktan vurur)
+            double dist = p.squaredDistanceTo(living);
+            if (dist <= 9.0) { 
+                target = living;
+            }
         }
 
-        // Oto-clicker veya sol tik vurusunu algilama
-        boolean attacking = client.options.attackKey.isPressed();
-
-        if (target != null && attacking && !p.isUsingItem()) {
-            if (delayTimer > 0) {
-                delayTimer--;
-            } else {
-                holdTimer = 6;
-                boolean wantAxe = shield && target.isBlocking();
-                ItemStack held = inv.getStack(inv.selectedSlot);
-                boolean ok = wantAxe ? held.isIn(ItemTags.AXES) : held.isIn(ItemTags.SWORDS);
-                if (!ok) {
-                    int slot = wantAxe ? findAxe(inv) : findSword(inv);
-                    if (slot != -1 && slot != inv.selectedSlot) {
-                        if (restoreSlot == -1) {
-                            restoreSlot = inv.selectedSlot;
-                        }
-                        currentSlot = slot;
-                        inv.selectedSlot = slot;
+        if (target != null) {
+            // Hedefe bakiyoruz ve menzildeyiz. Esya degistirme suresini uzat (vurus bitene kadar bekle)
+            holdTimer = 10; 
+            
+            // Adam kalkan tutuyorsa balta, tutmuyorsa kiliç
+            boolean wantAxe = shield && target.isBlocking();
+            ItemStack held = inv.getStack(inv.selectedSlot);
+            boolean ok = wantAxe ? held.isIn(ItemTags.AXES) : held.isIn(ItemTags.SWORDS);
+            
+            if (!ok) {
+                int slot = wantAxe ? findAxe(inv) : findSword(inv);
+                if (slot != -1 && slot != inv.selectedSlot) {
+                    if (restoreSlot == -1) {
+                        restoreSlot = inv.selectedSlot; // Ilk esyamizi hatirla
                     }
+                    currentSlot = slot;
+                    inv.selectedSlot = slot; // Aninda degistir
                 }
             }
-        } else {
-            delayTimer = switchDelay;
-            if (restoreSlot != -1) {
-                holdTimer--;
-                if (holdTimer <= 0) {
-                    inv.selectedSlot = restoreSlot;
-                    reset();
-                }
+        } else if (restoreSlot != -1) {
+            // Hedef yoksa veya menzilden ciktik, sayaci dusur ve eski esyaya don
+            holdTimer--;
+            if (holdTimer <= 0) {
+                inv.selectedSlot = restoreSlot;
+                reset();
             }
         }
     }
@@ -173,7 +166,6 @@ public class AutoSwordClient implements ClientModInitializer {
         restoreSlot = -1;
         currentSlot = -1;
         holdTimer = 0;
-        delayTimer = 0;
     }
 
     private void load() {
@@ -185,7 +177,6 @@ public class AutoSwordClient implements ClientModInitializer {
                 }
                 enabled = Boolean.parseBoolean(pr.getProperty("enabled", "true"));
                 shield = Boolean.parseBoolean(pr.getProperty("shield", "true"));
-                switchDelay = Integer.parseInt(pr.getProperty("delay", "1"));
             }
         } catch (Exception ignored) {
         }
@@ -196,7 +187,6 @@ public class AutoSwordClient implements ClientModInitializer {
             Properties pr = new Properties();
             pr.setProperty("enabled", String.valueOf(enabled));
             pr.setProperty("shield", String.valueOf(shield));
-            pr.setProperty("delay", String.valueOf(switchDelay));
             try (OutputStream out = Files.newOutputStream(configPath)) {
                 pr.store(out, "AutoSword");
             }
