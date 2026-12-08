@@ -8,8 +8,10 @@ import net.fabricmc.loader.api.FabricLoader;
 import net.minecraft.client.MinecraftClient;
 import net.minecraft.client.network.ClientPlayerEntity;
 import net.minecraft.entity.LivingEntity;
+import net.minecraft.entity.decoration.ArmorStandEntity;
 import net.minecraft.entity.player.PlayerInventory;
 import net.minecraft.item.Item;
+import net.minecraft.item.ItemStack;
 import net.minecraft.item.Items;
 import net.minecraft.registry.tag.ItemTags;
 import net.minecraft.text.Text;
@@ -26,13 +28,18 @@ public class AutoSwordClient implements ClientModInitializer {
         Items.NETHERITE_SWORD, Items.DIAMOND_SWORD, Items.IRON_SWORD,
         Items.STONE_SWORD, Items.GOLDEN_SWORD, Items.WOODEN_SWORD
     };
+    private static final Item[] AXES = {
+        Items.NETHERITE_AXE, Items.DIAMOND_AXE, Items.IRON_AXE,
+        Items.STONE_AXE, Items.GOLDEN_AXE, Items.WOODEN_AXE
+    };
     private static final int HOLD_TICKS = 6;
 
     private boolean enabled = true;
+    private boolean shield = true;
     private Path configPath;
 
     private int restoreSlot = -1;
-    private int swordSlot = -1;
+    private int currentSlot = -1;
     private int holdTimer = 0;
 
     @Override
@@ -45,15 +52,26 @@ public class AutoSwordClient implements ClientModInitializer {
         ClientCommandRegistrationCallback.EVENT.register((dispatcher, registryAccess) ->
             dispatcher.register(ClientCommandManager.literal("autosword")
                 .executes(ctx -> {
-                    ctx.getSource().sendFeedback(Text.literal("AutoSword: " + (enabled ? "acik" : "kapali")));
+                    ctx.getSource().sendFeedback(Text.literal(
+                        "AutoSword: " + onoff(enabled) + " | kalkan/balta: " + onoff(shield)));
                     return 1;
                 })
                 .then(ClientCommandManager.literal("toggle").executes(ctx -> {
                     enabled = !enabled;
                     save();
-                    ctx.getSource().sendFeedback(Text.literal("AutoSword: " + (enabled ? "acik" : "kapali")));
+                    ctx.getSource().sendFeedback(Text.literal("AutoSword: " + onoff(enabled)));
+                    return 1;
+                }))
+                .then(ClientCommandManager.literal("shield").executes(ctx -> {
+                    shield = !shield;
+                    save();
+                    ctx.getSource().sendFeedback(Text.literal("Kalkan/balta: " + onoff(shield)));
                     return 1;
                 }))));
+    }
+
+    private String onoff(boolean b) {
+        return b ? "acik" : "kapali";
     }
 
     private void tick(MinecraftClient client) {
@@ -65,22 +83,31 @@ public class AutoSwordClient implements ClientModInitializer {
         PlayerInventory inv = p.getInventory();
 
         // Oyuncu elle baska slota gectiyse geri donmeye zorlama
-        if (restoreSlot != -1 && inv.selectedSlot != swordSlot) {
+        if (restoreSlot != -1 && inv.selectedSlot != currentSlot) {
             reset();
         }
 
-        boolean hovering = enabled
+        LivingEntity target = null;
+        if (enabled
                 && client.currentScreen == null
                 && client.crosshairTarget instanceof EntityHitResult hit
-                && hit.getEntity() instanceof LivingEntity;
+                && hit.getEntity() instanceof LivingEntity living
+                && !(living instanceof ArmorStandEntity)) {
+            target = living;
+        }
 
-        if (hovering && !p.isUsingItem()) {
+        if (target != null && !p.isUsingItem()) {
             holdTimer = HOLD_TICKS;
-            if (restoreSlot == -1 && !inv.getStack(inv.selectedSlot).isIn(ItemTags.SWORDS)) {
-                int slot = findSword(inv);
-                if (slot != -1) {
-                    restoreSlot = inv.selectedSlot;
-                    swordSlot = slot;
+            boolean wantAxe = shield && target.isBlocking();
+            ItemStack held = inv.getStack(inv.selectedSlot);
+            boolean ok = wantAxe ? held.isIn(ItemTags.AXES) : held.isIn(ItemTags.SWORDS);
+            if (!ok) {
+                int slot = wantAxe ? findAxe(inv) : findSword(inv);
+                if (slot != -1 && slot != inv.selectedSlot) {
+                    if (restoreSlot == -1) {
+                        restoreSlot = inv.selectedSlot;
+                    }
+                    currentSlot = slot;
                     inv.selectedSlot = slot;
                 }
             }
@@ -109,9 +136,25 @@ public class AutoSwordClient implements ClientModInitializer {
         return -1;
     }
 
+    private int findAxe(PlayerInventory inv) {
+        for (Item axe : AXES) {
+            for (int i = 0; i < 9; i++) {
+                if (inv.getStack(i).isOf(axe)) {
+                    return i;
+                }
+            }
+        }
+        for (int i = 0; i < 9; i++) {
+            if (inv.getStack(i).isIn(ItemTags.AXES)) {
+                return i;
+            }
+        }
+        return -1;
+    }
+
     private void reset() {
         restoreSlot = -1;
-        swordSlot = -1;
+        currentSlot = -1;
         holdTimer = 0;
     }
 
@@ -123,6 +166,7 @@ public class AutoSwordClient implements ClientModInitializer {
                     pr.load(in);
                 }
                 enabled = Boolean.parseBoolean(pr.getProperty("enabled", "true"));
+                shield = Boolean.parseBoolean(pr.getProperty("shield", "true"));
             }
         } catch (Exception ignored) {
         }
@@ -132,6 +176,7 @@ public class AutoSwordClient implements ClientModInitializer {
         try {
             Properties pr = new Properties();
             pr.setProperty("enabled", String.valueOf(enabled));
+            pr.setProperty("shield", String.valueOf(shield));
             try (OutputStream out = Files.newOutputStream(configPath)) {
                 pr.store(out, "AutoSword");
             }
