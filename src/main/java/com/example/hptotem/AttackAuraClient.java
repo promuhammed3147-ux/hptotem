@@ -7,9 +7,8 @@ import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
 import net.minecraft.client.MinecraftClient;
 import net.minecraft.client.network.ClientPlayerEntity;
 import net.minecraft.entity.Entity;
-import net.minecraft.entity.LivingEntity;
-import net.minecraft.entity.decoration.ArmorStandEntity;
 import net.minecraft.entity.player.PlayerEntity;
+import net.minecraft.entity.decoration.ArmorStandEntity;
 import net.minecraft.text.Text;
 import net.minecraft.util.Hand;
 import net.minecraft.util.hit.HitResult;
@@ -20,7 +19,7 @@ import java.util.Comparator;
 
 public class AttackAuraClient implements ClientModInitializer {
     private boolean enabled = false;
-    private int bindKey = -1; // Atanmis tus kodu
+    private int bindKey = -1;
     private boolean keyWasPressed = false;
 
     @Override
@@ -37,7 +36,7 @@ public class AttackAuraClient implements ClientModInitializer {
                         String keyName = com.mojang.brigadier.arguments.StringArgumentType.getString(ctx, "key").toLowerCase();
                         bindKey = getKeyCode(keyName);
                         if (bindKey != -1) {
-                            ctx.getSource().sendFeedback(Text.literal("AttackAura tusu '" + keyName.toUpperCase() + "' olarak ayarlandi (Ayarlarda gozukmez)."));
+                            ctx.getSource().sendFeedback(Text.literal("AttackAura tusu '" + keyName.toUpperCase() + "' olarak ayarlandi."));
                         } else {
                             ctx.getSource().sendFeedback(Text.literal("Gecersiz tus! Gecerli tuslar: r, f, v, g, x, c, z, q, e"));
                         }
@@ -68,7 +67,6 @@ public class AttackAuraClient implements ClientModInitializer {
         ClientPlayerEntity p = client.player;
         if (p == null || client.world == null || client.currentScreen != null) return;
 
-        // Arka plan tus dinleyicisi (Ayarlarda gozukmez, dogrudan donanim dinler)
         if (bindKey != -1) {
             boolean isPressed = org.lwjgl.glfw.GLFW.glfwGetKey(client.getWindow().getHandle(), bindKey) == org.lwjgl.glfw.GLFW.GLFW_PRESS;
             if (isPressed && !keyWasPressed) {
@@ -80,7 +78,7 @@ public class AttackAuraClient implements ClientModInitializer {
 
         if (!enabled) return;
 
-        // Sadece 3.0 blok menzildeki oyunculari bul
+        // Sadece oyunculari hedef al
         Entity target = client.world.getEntitiesByClass(PlayerEntity.class, p.getBoundingBox().expand(3.0), entity -> 
             entity != p && entity.isAlive() && !(entity instanceof ArmorStandEntity) && !((PlayerEntity) entity).isSpectator() && !((PlayerEntity) entity).isCreative()
         ).stream().min(Comparator.comparingDouble(p::squaredDistanceTo)).orElse(null);
@@ -102,8 +100,8 @@ public class AttackAuraClient implements ClientModInitializer {
             Vec3d targetPos = target.getEyePos();
             HitResult hitResult = client.world.raycast(new RaycastContext(eyePos, targetPos, RaycastContext.ShapeType.COLLIDER, RaycastContext.FluidHandling.NONE, p));
             
-            // Eger raycast hedefe ulastiysa (duvar yoksa) vur
-            if (hitResult.getType() == HitResult.Type.MISS || hitResult.getPos().distanceTo(targetPos) < 0.5) {
+            // Eger raycast hedefe ulastiysa (duvar yoksa)
+            if (hitResult.getType() == HitResult.Type.MISS) {
                 // Vurus hizi (cooldown) hazirsa vur
                 if (p.getAttackCooldownProgress(0.5f) >= 0.95f) {
                     client.interactionManager.attackEntity(p, target);
@@ -112,4 +110,4 @@ public class AttackAuraClient implements ClientModInitializer {
             }
         }
     }
-}
+    }
