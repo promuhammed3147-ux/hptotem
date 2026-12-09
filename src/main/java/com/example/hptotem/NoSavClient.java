@@ -18,7 +18,7 @@ public class NoSavClient implements ClientModInitializer {
             dispatcher.register(ClientCommandManager.literal("solal")
                 .then(ClientCommandManager.literal("nosav").executes(ctx -> {
                     enabled = !enabled;
-                    ctx.getSource().sendFeedback(Text.literal("NoSav Modu: " + (enabled ? "ACIK" : "KAPALI")));
+                    ctx.getSource().sendFeedback(Text.literal("Velocity (NoSav): " + (enabled ? "ACIK" : "KAPALI")));
                     return 1;
                 }))
             ));
@@ -31,14 +31,17 @@ public class NoSavClient implements ClientModInitializer {
         if (p == null) return;
 
         if (enabled) {
-            // Hasar aldigimiz sure boyunca (hurtTime > 0) yatay savrulmayi surekli sifirla
-            if (p.hurtTime > 0) {
-                Vec3d vel = p.getVelocity();
-                // X ve Z (yatay) hizini sifirla, Y (dusme) hizini koru
+            // Hasara maruz kalma suresini beklemeden, surekli olarak yatay hizi sifirla
+            // (Bu sayede sunucu ne zaman vurursa vursun, savrulma aninda kesilir)
+            Vec3d vel = p.getVelocity();
+            
+            // Eger yatay bir hareket varsa (X veya Z ekseninde), bunlari sifirla. Y (dusme) hizini koru.
+            if (vel.x != 0 || vel.z != 0) {
                 p.setVelocity(0, vel.y, 0);
             }
 
-            // Hasar aldigimiz ILK an (hurtTime 9 oldugunda) zipla
+            // Sadece hasar aldigimiz ilk anlarda (hurtTime 9 oldugunda) zipla
+            // (Her vuruldugunda havaya ziplamasi icin)
             if (p.hurtTime == 9) {
                 if (p.isOnGround()) {
                     p.jump();
