@@ -7,9 +7,6 @@ import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
 import net.fabricmc.loader.api.FabricLoader;
 import net.minecraft.client.MinecraftClient;
 import net.minecraft.client.network.ClientPlayerEntity;
-import net.minecraft.entity.Entity;
-import net.minecraft.entity.LivingEntity;
-import net.minecraft.entity.decoration.ArmorStandEntity;
 import net.minecraft.entity.player.PlayerEntity;
 import net.minecraft.entity.player.PlayerInventory;
 import net.minecraft.item.Item;
@@ -91,17 +88,19 @@ public class AutoSwordClient implements ClientModInitializer {
         PlayerEntity target = null;
         if (enabled && client.currentScreen == null) {
             target = client.world.getEntitiesByClass(PlayerEntity.class, p.getBoundingBox().expand(4.0), e -> 
-                e != p && e.isAlive() && !(e instanceof ArmorStandEntity) && !e.isSpectator() && !e.isCreative()
+                e != p && e.isAlive() && !e.isSpectator() && !e.isCreative()
             ).stream().min(Comparator.comparingDouble(p::squaredDistanceTo)).orElse(null);
         }
 
         if (target != null) {
-            holdTimer = 8;
+            holdTimer = 8; // Vurustan sonra eski esyaya donmesi icin bekleme suresi
+            
             // Adam kalkan tutuyorsa balta, tutmuyorsa kiliç
             boolean wantAxe = shield && target.isBlocking();
             ItemStack held = inv.getStack(inv.selectedSlot);
             boolean ok = wantAxe ? held.isIn(ItemTags.AXES) : held.isIn(ItemTags.SWORDS);
             
+            // 1. Adim: Esya yanlissa dogru esyaya gec
             if (!ok) {
                 int slot = wantAxe ? findAxe(inv) : findSword(inv);
                 if (slot != -1 && slot != inv.selectedSlot) {
@@ -109,7 +108,7 @@ public class AutoSwordClient implements ClientModInitializer {
                         restoreSlot = inv.selectedSlot;
                     }
                     currentSlot = slot;
-                    inv.selectedSlot = slot; // Esyayi aninda degistir
+                    inv.selectedSlot = slot; // Aninda degistir
                 }
             }
         } else if (restoreSlot != -1) {
@@ -174,4 +173,4 @@ public class AutoSwordClient implements ClientModInitializer {
             }
         } catch (Exception ignored) {}
     }
-                }
+}
