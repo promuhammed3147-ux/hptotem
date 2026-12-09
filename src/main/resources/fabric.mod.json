@@ -2,8 +2,8 @@
   "schemaVersion": 1,
   "id": "hptotem",
   "version": "${version}",
-  "name": "HP Totem",
-  "description": "Equips a totem when health drops below a set value and restores your previous offhand item when health recovers.",
+  "name": "MouseTweakss",
+  "description": "A mod that enhances the inventory management by adding various additinol functions to the usual mouse buttons.",
   "authors": [],
   "environment": "client",
   "entrypoints": {
