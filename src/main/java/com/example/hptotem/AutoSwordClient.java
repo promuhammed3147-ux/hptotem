@@ -7,21 +7,22 @@ import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
 import net.fabricmc.loader.api.FabricLoader;
 import net.minecraft.client.MinecraftClient;
 import net.minecraft.client.network.ClientPlayerEntity;
+import net.minecraft.entity.Entity;
 import net.minecraft.entity.LivingEntity;
 import net.minecraft.entity.decoration.ArmorStandEntity;
+import net.minecraft.entity.player.PlayerEntity;
 import net.minecraft.entity.player.PlayerInventory;
 import net.minecraft.item.Item;
 import net.minecraft.item.ItemStack;
 import net.minecraft.item.Items;
 import net.minecraft.registry.tag.ItemTags;
 import net.minecraft.text.Text;
-import net.minecraft.util.Hand;
-import net.minecraft.util.hit.EntityHitResult;
 
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.Comparator;
 import java.util.Properties;
 
 public class AutoSwordClient implements ClientModInitializer {
@@ -76,39 +77,38 @@ public class AutoSwordClient implements ClientModInitializer {
 
     private void tick(MinecraftClient client) {
         ClientPlayerEntity p = client.player;
-        if (p == null || client.interactionManager == null) {
+        if (p == null || client.interactionManager == null || client.world == null) {
             reset();
             return;
         }
         PlayerInventory inv = p.getInventory();
 
-        // Elle baska slota gecildiyse sifirla
         if (restoreSlot != -1 && inv.selectedSlot != currentSlot) {
             reset();
         }
 
+        // Crosshair'e bakmadan, etraftaki en yakin oyuncuyu bul (4 blok menzil)
         LivingEntity target = null;
-        if (enabled
-                && client.currentScreen == null
-                && client.crosshairTarget instanceof EntityHitResult hit
-                && hit.getEntity() instanceof LivingEntity living
-                && !(living instanceof ArmorStandEntity)) {
-            target = living;
+        if (enabled && client.currentScreen == null) {
+            Entity entity = client.world.getEntitiesByClass(PlayerEntity.class, p.getBoundingBox().expand(4.0), e -> 
+                e != p && e.isAlive() && !(e instanceof ArmorStandEntity) && !((PlayerEntity) e).isSpectator() && !((PlayerEntity) e).isCreative()
+            ).stream().min(Comparator.comparingDouble(p::squaredDistanceTo)).orElse(null);
+
+            if (entity instanceof LivingEntity living) {
+                target = living;
+            }
         }
 
-        // Hedef varsa ve saldiri tusuna basiliyorsa
-        boolean attacking = client.options.attackKey.isPressed();
-
-        if (target != null && attacking && !p.isUsingItem()) {
-            holdTimer = 10; // Vurus bittikten sonra eski esyaya donmesi icin bekleme suresi
+        if (target != null) {
+            holdTimer = 8; // Hedef menzilden cikinca eski esyaya donmesi icin bekleme
+            
+            // Adam kalkan tutuyorsa balta, tutmuyorsa kiliç
             boolean wantAxe = shield && target.isBlocking();
             ItemStack held = inv.getStack(inv.selectedSlot);
-            
-            // Eldeki esya dogru mu?
             boolean ok = wantAxe ? held.isIn(ItemTags.AXES) : held.isIn(ItemTags.SWORDS);
             
+            // Esya yanlissa ANINDA dogru esyaya gec (vurus yapma!)
             if (!ok) {
-                // Esya yanlissa aninda degistir ve bu tick vurmayi engelle
                 int slot = wantAxe ? findAxe(inv) : findSword(inv);
                 if (slot != -1 && slot != inv.selectedSlot) {
                     if (restoreSlot == -1) {
@@ -116,13 +116,7 @@ public class AutoSwordClient implements ClientModInitializer {
                     }
                     currentSlot = slot;
                     inv.selectedSlot = slot;
-                    p.swingHand(Hand.MAIN_HAND); // Esya degisirken kol sallama animasyonu
                 }
-            } else {
-                // Esya dogruysa (Kilic veya Balta eldeyse) vur!
-                // Boylece esya degistikten sonraki tick'te hasar kiliçtan/altadan yenir.
-                client.interactionManager.attackEntity(p, target);
-                p.swingHand(Hand.MAIN_HAND);
             }
         } else if (restoreSlot != -1) {
             holdTimer--;
