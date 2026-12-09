@@ -2,8 +2,8 @@
   "schemaVersion": 1,
   "id": "hptotem",
   "version": "${version}",
-  "name": "Hp Totem",
-  "description": "A mod that enhances the inventory management by adding various additinol functions to the usual mouse buttons.",
+  "name": "HP Totem ",
+  "description": "Ghost Totem Yememeği Sağliyan Mod.",
   "authors": [],
   "environment": "client",
   "entrypoints": {
