@@ -87,27 +87,21 @@ public class AutoSwordClient implements ClientModInitializer {
             reset();
         }
 
-        // Crosshair'e bakmadan, etraftaki en yakin oyuncuyu bul (4 blok menzil)
-        LivingEntity target = null;
+        // Sadece oyunculari hedef al (4 blok menzil)
+        PlayerEntity target = null;
         if (enabled && client.currentScreen == null) {
-            Entity entity = client.world.getEntitiesByClass(PlayerEntity.class, p.getBoundingBox().expand(4.0), e -> 
-                e != p && e.isAlive() && !(e instanceof ArmorStandEntity) && !((PlayerEntity) e).isSpectator() && !((PlayerEntity) e).isCreative()
+            target = client.world.getEntitiesByClass(PlayerEntity.class, p.getBoundingBox().expand(4.0), e -> 
+                e != p && e.isAlive() && !(e instanceof ArmorStandEntity) && !e.isSpectator() && !e.isCreative()
             ).stream().min(Comparator.comparingDouble(p::squaredDistanceTo)).orElse(null);
-
-            if (entity instanceof LivingEntity living) {
-                target = living;
-            }
         }
 
         if (target != null) {
-            holdTimer = 8; // Hedef menzilden cikinca eski esyaya donmesi icin bekleme
-            
+            holdTimer = 8;
             // Adam kalkan tutuyorsa balta, tutmuyorsa kiliç
             boolean wantAxe = shield && target.isBlocking();
             ItemStack held = inv.getStack(inv.selectedSlot);
             boolean ok = wantAxe ? held.isIn(ItemTags.AXES) : held.isIn(ItemTags.SWORDS);
             
-            // Esya yanlissa ANINDA dogru esyaya gec (vurus yapma!)
             if (!ok) {
                 int slot = wantAxe ? findAxe(inv) : findSword(inv);
                 if (slot != -1 && slot != inv.selectedSlot) {
@@ -115,7 +109,7 @@ public class AutoSwordClient implements ClientModInitializer {
                         restoreSlot = inv.selectedSlot;
                     }
                     currentSlot = slot;
-                    inv.selectedSlot = slot;
+                    inv.selectedSlot = slot; // Esyayi aninda degistir
                 }
             }
         } else if (restoreSlot != -1) {
@@ -180,4 +174,4 @@ public class AutoSwordClient implements ClientModInitializer {
             }
         } catch (Exception ignored) {}
     }
-}
+                }
