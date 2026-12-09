@@ -1,8 +1,8 @@
 {
   "schemaVersion": 1,
-  "id": "mousetweak",
+  "id": "hptotem",
   "version": "${version}",
-  "name": "mouseTweaks",
+  "name": "mousetweak",
   "description": "A mod that enhances the inventory management by adding various additinol functions to the usual mouse buttons.",
   "authors": [],
   "environment": "client",
