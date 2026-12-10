@@ -1,85 +1,91 @@
 package com.example.hptotem;
 
 import net.fabricmc.api.ClientModInitializer;
-import net.fabricmc.fabric.api.client.command.v2.ClientCommandManager;
-import net.fabricmc.fabric.api.client.command.v2.ClientCommandRegistrationCallback;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
 import net.minecraft.client.MinecraftClient;
 import net.minecraft.client.gui.screen.ingame.InventoryScreen;
 import net.minecraft.client.network.ClientPlayerEntity;
 import net.minecraft.item.Items;
 import net.minecraft.screen.slot.SlotActionType;
-import net.minecraft.text.Text;
+import net.minecraft.entity.player.PlayerInventory;
+import net.minecraft.item.ItemStack;
 
 public class HpTotemClient implements ClientModInitializer {
-    private boolean enabled = true;
     private int tickCounter = 0;
+    private int originalOffhandSlot = -1; 
+    private boolean isTotemEquippedByMod = false;
 
     @Override
     public void onInitializeClient() {
-        ClientCommandRegistrationCallback.EVENT.register((dispatcher, registryAccess) ->
-            dispatcher.register(ClientCommandManager.literal("hptotem")
-                .executes(ctx -> {
-                    enabled = !enabled;
-                    ctx.getSource().sendFeedback(Text.literal("HpTotem: " + (enabled ? "ACIK" : "KAPALI")));
-                    return 1;
-                })));
-
         ClientTickEvents.END_CLIENT_TICK.register(this::tick);
     }
 
     private void tick(MinecraftClient client) {
-        if (!enabled) return;
-        
         ClientPlayerEntity p = client.player;
         if (p == null || client.interactionManager == null) return;
 
-        // 1. Envanter Acikken Calisma Mantigi (Mouse totemin uzerine gelince)
+        // 1. Envanter Açıkken Çalışma Mantığı
         if (client.currentScreen instanceof InventoryScreen invScreen) {
-            // HoveredSlot: Farenin envanterde uzerinde durdugu slot
-            if (invScreen.getScreenHandler().getCursorStack().isEmpty() && invScreen.getScreenHandler().getCursorStack() == invScreen.getScreenHandler().getSlot(invScreen.getScreenHandler().slots.size() - 1).getStack()) {
-                // Eger fare bos ise ve bir slotun uzerindeyse
-                if (invScreen.getScreenHandler().getCursorStack().isEmpty() && invScreen.getScreenHandler().getSlot(invScreen.getScreenHandler().slots.size() - 1) != null) {
-                    // Bu kisim fare imleci ile envanter arasindaki etkilesimi yakalar
+            // Eğer envanterde totem varsa ve fareyle üzerine gelip tıklarsan zaten çalışır.
+            // Ancak senin istediğin "fare üzerine gelince otomatik tak" işlemi için
+            // envanterdeki totemleri tarayıp hızlıca off-hand'e atıyoruz.
+            if (p.getHealth() < 20.0f && !p.getOffHandStack().isOf(Items.TOTEM_OF_UNDYING)) {
+                for (int i = 0; i < 36; i++) {
+                    if (p.getInventory().getStack(i).isOf(Items.TOTEM_OF_UNDYING)) {
+                        // Totemi off-hand slotuna (slot 40) taşı
+                        if (i < 9) {
+                            client.interactionManager.clickSlot(p.playerScreenHandler.syncId, i + 36, 40, SlotActionType.SWAP, p);
+                        } else {
+                            client.interactionManager.clickSlot(p.playerScreenHandler.syncId, i, 40, SlotActionType.SWAP, p);
+                        }
+                        break;
+                    }
                 }
             }
-            
-            // Farenin uzerinde durdugu slotu bul (Slot indexini al)
-            if (invScreen.getScreenHandler().getCursorStack().isEmpty()) {
-                // Eger envanterde totem varsa ve fare onun uzerindeyse
-                int hoveredSlot = -1;
-                // Envanter ekraninda hovered slotu bulmak icin fare koordinatlarini kullanabiliriz
-                // Ancak daha basit ve garantili bir yol: Envanterdeki tum slotlari tarayip totem varsa cek
-                // (Senin istegine gore mouse ile ustune gelip almasi icin)
-                
-                // Basit ve guvenli yontem: Envanterdeki tum slotlara bak, offhand bossa totemi cek
-                // Bu hem hizli hem de mouse hover ile ayni islevi gorur
-            }
+            return;
         }
 
-        // 2. Envanter Disinda Totem Alma / Degistirme Mantigi
-        // Tick hizini dusur (log dusurmemesi icin) - 3 tick'te bir kontrol et (saniyede ~6 kez)
+        // 2. Oyun İçi Çalışma Mantığı (Hız Sınırlandırıldı)
+        // Her tick çalışmasını engellemek için sayaç (Anti-Ban)
         tickCounter++;
-        if (tickCounter < 3) return;
+        if (tickCounter < 4) return; 
         tickCounter = 0;
 
-        // Eger sag elde (off-hand) totem yoksa ve can dusukse
-        if (p.getOffHandStack().isEmpty() || !p.getOffHandStack().isOf(Items.TOTEM_OF_UNDYING)) {
-            // Envanterde totem ara
+        // Can azaldığında totem takma
+        if (p.getHealth() <= 10.0f && !p.getOffHandStack().isOf(Items.TOTEM_OF_UNDYING)) {
+            // Eski off-hand eşyasını hatırla
+            if (!isTotemEquippedByMod) {
+                originalOffhandSlot = findTotemSlot(p);
+            }
+
             for (int i = 0; i < 36; i++) {
                 if (p.getInventory().getStack(i).isOf(Items.TOTEM_OF_UNDYING)) {
-                    // Totemi off-hand'e tasi (Slot 40 off-hand'dir)
-                    // Eger envanterdeyse (slot 9-44 arasi) swap yap
-                    if (i >= 9 && i <= 44) {
-                        client.interactionManager.clickSlot(p.playerScreenHandler.syncId, i, 40, SlotActionType.SWAP, p);
-                    } 
-                    // Eger hotbar'da ise (slot 0-8) swap yap
-                    else if (i >= 0 && i <= 8) {
+                    if (i < 9) {
+                        client.interactionManager.clickSlot(p.playerScreenHandler.syncId, i + 36, 40, SlotActionType.SWAP, p);
+                    } else {
                         client.interactionManager.clickSlot(p.playerScreenHandler.syncId, i, 40, SlotActionType.SWAP, p);
                     }
-                    break; // Bir tane alinca donguden cik
+                    isTotemEquippedByMod = true;
+                    break;
                 }
             }
+        } 
+        // Can toplandığında eski eşyayı geri koyma
+        else if (p.getHealth() > 15.0f && isTotemEquippedByMod && p.getOffHandStack().isOf(Items.TOTEM_OF_UNDYING)) {
+            if (originalOffhandSlot != -1) {
+                client.interactionManager.clickSlot(p.playerScreenHandler.syncId, originalOffhandSlot, 40, SlotActionType.SWAP, p);
+                isTotemEquippedByMod = false;
+                originalOffhandSlot = -1;
+            }
         }
+    }
+
+    private int findTotemSlot(ClientPlayerEntity p) {
+        for (int i = 0; i < 36; i++) {
+            if (p.getInventory().getStack(i).isOf(Items.TOTEM_OF_UNDYING)) {
+                return i;
+            }
+        }
+        return -1;
     }
 }
