@@ -304,4 +304,15 @@ public class HpTotemClient implements ClientModInitializer {
     private void save() {
         try {
             Properties pr = new Properties();
-            pr.setProperty("hearts", String.valueOf(
+            pr.setProperty("hearts", String.valueOf(hearts));
+            pr.setProperty("gui", String.valueOf(useGui));
+            pr.setProperty("enabled", String.valueOf(enabled));
+            pr.setProperty("mouse", String.valueOf(moveMouse));
+            pr.setProperty("delay", String.valueOf(delay));
+            try (OutputStream out = Files.newOutputStream(configPath)) {
+                pr.store(out, "HP Totem");
+            }
+        } catch (Exception ignored) {
+        }
+    }
+}
