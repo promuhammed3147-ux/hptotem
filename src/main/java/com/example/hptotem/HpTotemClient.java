@@ -27,11 +27,12 @@ import java.util.Properties;
 
 /**
  * Can belirlenen degerin altina dusunce totemi offhand'e alir.
- * Hata veren slot/click mantigi 1.21 icin duzeltildi.
+ *  - Totem hotbar'daysa (ilk 9 slot): envanter acmadan direkt degistirir.
+ *  - Totem envanterdeyse: envanteri acar, imleci totemin slotuna getirir, alir, kapatir.
  */
 public class HpTotemClient implements ClientModInitializer {
-    private float hearts = 9.0f;
-    private int delay = 0;
+    private float hearts = 9.0f;     // bu kalp sayisina veya altina dusunce calisir
+    private int delay = 0;           // tick (20 tick = 1 sn), 0 = aninda
     private boolean enabled = true;
     private boolean moveMouse = true;
     private Path configPath;
@@ -118,7 +119,7 @@ public class HpTotemClient implements ClientModInitializer {
         if (openedByUs && !(s instanceof InventoryScreen)) {
             openedByUs = false;
         }
-        
+        // Sandik, firin gibi baska bir kutu aciksa dokunma
         if (s instanceof HandledScreen && !(s instanceof InventoryScreen)) {
             return;
         }
@@ -127,6 +128,7 @@ public class HpTotemClient implements ClientModInitializer {
         boolean low = p.getHealth() <= hearts * 2.0f;
         boolean offTotem = p.getOffHandStack().isOf(Items.TOTEM_OF_UNDYING);
 
+        // Can yeterli ya da offhand'de zaten totem var: bir sey yapma
         if (!low || offTotem) {
             waited = 0;
             mouseSlot = -1;
@@ -137,8 +139,9 @@ public class HpTotemClient implements ClientModInitializer {
             return;
         }
 
-        // 1.21 icin slot numaralari: 36-44 (Hotbar), 9-35 (Envanter)
+        // 1) Hotbar'da totem var mi? (slotlar 36-44 = hotbar 1-9)
         int hotbarSlot = findTotem(handler, 36, 44);
+        // 2) Yoksa envanterde (slotlar 9-35)
         int invSlot = hotbarSlot == -1 ? findTotem(handler, 9, 35) : -1;
 
         if (hotbarSlot == -1 && invSlot == -1) {
@@ -146,19 +149,21 @@ public class HpTotemClient implements ClientModInitializer {
             return;
         }
 
+        // Gecikme
         if (waited < delay) {
             waited++;
             return;
         }
 
         if (hotbarSlot != -1) {
-            // Direkt offhand'e tak
+            // Envanter acmadan direkt offhand ile degistir
             swapWithOffhand(client, p, handler, hotbarSlot);
             cooldown = 2;
             waited = 0;
             return;
         }
 
+        // Totem envanterde: once envanteri ac
         if (s == null) {
             client.setScreen(new InventoryScreen(p));
             openedByUs = true;
@@ -166,13 +171,13 @@ public class HpTotemClient implements ClientModInitializer {
         }
 
         if (s instanceof InventoryScreen) {
+            // Imleci totemin slotuna getir, tiklama sonraki tick'te
             if (moveMouse && mouseSlot != invSlot) {
                 moveCursorToSlot(client, s, handler, invSlot);
                 mouseSlot = invSlot;
                 return;
             }
 
-            // Envanterdeki totemi offhand'e tak
             swapWithOffhand(client, p, handler, invSlot);
             cooldown = 2;
             waited = 0;
@@ -195,11 +200,11 @@ public class HpTotemClient implements ClientModInitializer {
             double py = (originY + slot.y + 8) * scale;
             GLFW.glfwSetCursorPos(client.getWindow().getHandle(), px, py);
         } catch (Throwable ignored) {
+            // Imlec hareketi basarisiz olsa bile totem yine de alinir
         }
     }
 
     private void swapWithOffhand(MinecraftClient client, ClientPlayerEntity p, PlayerScreenHandler handler, int slot) {
-        // 1.21 uyumlu clickSlot
         client.interactionManager.clickSlot(handler.syncId, slot, 40, SlotActionType.SWAP, p);
     }
 
