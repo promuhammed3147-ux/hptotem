@@ -9,8 +9,7 @@
   "entrypoints": {
     "client": [
       "com.example.hptotem.HpTotemClient",
-      "com.example.hptotem.AutoSwordClient",
-      "com.example.hptotem.NoSavClient"
+      
     ]
   },
   "depends": {
