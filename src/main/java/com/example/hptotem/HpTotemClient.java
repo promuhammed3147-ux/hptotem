@@ -33,9 +33,9 @@ public class HpTotemClient implements ClientModInitializer {
     private boolean useGui = true;
     private boolean enabled = true;
     private boolean moveMouse = true;
-    private boolean human = true;   // insan gibi davran
-    private int delay = 10;         // tick cinsinden (20 tick = 1 saniye)
-    private int jitter = 6;         // delay'e eklenen rastgele 0..jitter tick
+    private boolean human = true;
+    private int delay = 10;
+    private int jitter = 6;
     private Path configPath;
 
     private final Random rnd = new Random();
@@ -51,7 +51,6 @@ public class HpTotemClient implements ClientModInitializer {
     private int closeWait = -1;
     private int holdTicks = 0;
 
-    // mouse hareketi
     private int mouseSlot = -1;
     private boolean moving = false;
     private int moveTarget = -1;
@@ -162,12 +161,10 @@ public class HpTotemClient implements ClientModInitializer {
         if (openedByUs && !(s instanceof InventoryScreen)) {
             openedByUs = false;
         }
-        // Sandik, firin gibi baska bir kutu aciksa dokunma
         if (s instanceof HandledScreen && !(s instanceof InventoryScreen)) {
             return;
         }
 
-        // Islem bittikten sonra envanteri biraz bekleyip kapat
         if (closeWait >= 0) {
             if (closeWait > 0) {
                 closeWait--;
@@ -214,7 +211,6 @@ public class HpTotemClient implements ClientModInitializer {
             return;
         }
 
-        // Tepki suresi: sabit gecikme + (insan modunda) rastgele ek sure
         if (waitTarget < 0) {
             waitTarget = delay + ((human && jitter > 0) ? rnd.nextInt(jitter + 1) : 0);
         }
@@ -230,13 +226,11 @@ public class HpTotemClient implements ClientModInitializer {
             return;
         }
 
-        // Envanter acildiktan sonra kisa bir bakinma payi
         if (openWait > 0) {
             openWait--;
             return;
         }
 
-        // Mouse'u hedef slota getir, tiklama sonraki tick'te yapilir
         if (moveMouse && s instanceof InventoryScreen) {
             int target = doEquip ? totemSlot : findRestoreSlot(handler, p);
             if (target != -1) {
@@ -281,12 +275,10 @@ public class HpTotemClient implements ClientModInitializer {
 
     private void startMove(MinecraftClient client, Screen screen, PlayerScreenHandler handler, int slotIndex) {
         Slot slot = handler.getSlot(slotIndex);
-        // Envanter ekraninin sol ust kosesi (176x166 arka plan)
         int originX = (screen.width - 176) / 2;
         int originY = (screen.height - 166) / 2;
         double scale = client.getWindow().getScaleFactor();
 
-        // Insan modunda slotun tam ortasina degil, biraz sapmayla git
         double jx = human ? (rnd.nextDouble() * 8.0 - 4.0) : 0.0;
         double jy = human ? (rnd.nextDouble() * 8.0 - 4.0) : 0.0;
         endX = (originX + slot.x + 8 + jx) * scale;
@@ -306,11 +298,10 @@ public class HpTotemClient implements ClientModInitializer {
         moving = true;
     }
 
-    // true donerse hareket bitti
     private boolean stepMove(MinecraftClient client) {
         moveTick++;
         double t = Math.min(1.0, (double) moveTick / moveTotal);
-        double e = t * t * (3.0 - 2.0 * t); // yavas basla, yavas bitir
+        double e = t * t * (3.0 - 2.0 * t);
         double x = startX + (endX - startX) * e;
         double y = startY + (endY - startY) * e + Math.sin(t * Math.PI) * wobble;
         GLFW.glfwSetCursorPos(client.getWindow().getHandle(), x, y);
