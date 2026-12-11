@@ -12,6 +12,8 @@ import net.minecraft.client.gui.screen.Screen;
 import net.minecraft.client.gui.screen.ingame.HandledScreen;
 import net.minecraft.client.gui.screen.ingame.InventoryScreen;
 import net.minecraft.client.network.ClientPlayerEntity;
+import net.minecraft.client.util.Window;
+import net.minecraft.item.Item;
 import net.minecraft.item.Items;
 import net.minecraft.screen.PlayerScreenHandler;
 import net.minecraft.screen.slot.Slot;
@@ -37,6 +39,14 @@ public class HpTotemClient implements ClientModInitializer {
     private int cooldown = 0;
     private int waited = 0;
     private int mouseSlot = -1;
+
+    // Hotbar seçimini geri yükleme
+    private int prevSelected = -1;
+    private int pendingSelect = -1;
+
+    // Totemden önce offhand'de olan item
+    private Item savedItem = null;
+    private int savedSlot = -1;
 
     @Override
     public void onInitializeClient() {
@@ -92,3 +102,8 @@ public class HpTotemClient implements ClientModInitializer {
                         save();
                         ctx.getSource().sendFeedback(Text.literal("HP Totem esigi: " + hearts + " kalp (" + (hearts * 2) + " can)"));
                         return 1;
+                    }))));
+    }
+
+    private void tick(MinecraftClient client) {
+        ClientPlayerEntity p = client.player
