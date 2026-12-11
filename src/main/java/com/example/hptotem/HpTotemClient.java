@@ -29,13 +29,32 @@ import java.util.Properties;
 import java.util.Random;
 
 public class HpTotemClient implements ClientModInitializer {
+    // Hiz ayarlari: {delay, jitter, moveMin, moveMax, holdMax}  (hepsi tick)
+    // 1 = yavas/acemi ... 10 = cok hizli/pro
+    private static final int[][] PRESETS = {
+        {24, 12, 8, 12, 5}, // 1
+        {20, 10, 7, 10, 4}, // 2
+        {16, 8, 6, 9, 4},   // 3
+        {13, 7, 5, 8, 3},   // 4
+        {10, 6, 4, 6, 3},   // 5
+        {8, 5, 3, 5, 2},    // 6
+        {6, 4, 3, 4, 2},    // 7
+        {4, 3, 2, 3, 1},    // 8 (iyi oyuncu, varsayilan)
+        {3, 2, 2, 2, 1},    // 9
+        {2, 1, 1, 2, 0}     // 10
+    };
+
     private float hearts = 9.0f;
     private boolean useGui = true;
     private boolean enabled = true;
     private boolean moveMouse = true;
     private boolean human = true;
-    private int delay = 10;
-    private int jitter = 6;
+    private int speed = 8;
+    private int delay = 4;
+    private int jitter = 3;
+    private int moveMin = 2;
+    private int moveMax = 3;
+    private int holdMax = 1;
     private Path configPath;
 
     private final Random rnd = new Random();
@@ -58,9 +77,20 @@ public class HpTotemClient implements ClientModInitializer {
     private int moveTotal = 1;
     private double startX, startY, endX, endY, wobble;
 
+    private void applySpeed(int sp) {
+        speed = Math.max(1, Math.min(10, sp));
+        int[] pr = PRESETS[speed - 1];
+        delay = pr[0];
+        jitter = pr[1];
+        moveMin = pr[2];
+        moveMax = pr[3];
+        holdMax = pr[4];
+    }
+
     @Override
     public void onInitializeClient() {
         configPath = FabricLoader.getInstance().getConfigDir().resolve("hptotem.properties");
+        applySpeed(8);
         load();
 
         ClientTickEvents.END_CLIENT_TICK.register(this::tick);
@@ -70,7 +100,8 @@ public class HpTotemClient implements ClientModInitializer {
                 .executes(ctx -> {
                     ctx.getSource().sendFeedback(Text.literal(
                         "HP Totem [" + (enabled ? "ACIK" : "KAPALI") + "] | esik: " + hearts
-                            + " kalp | gecikme: " + delay + " tick (+0-" + jitter + " rastgele)"
+                            + " kalp | hiz: " + speed + "/10"
+                            + " | gecikme: " + delay + "+0-" + jitter + " tick"
                             + " | envanter acma: " + (useGui ? "acik" : "kapali")
                             + " | mouse: " + (moveMouse ? "acik" : "kapali")
                             + " | insan modu: " + (human ? "acik" : "kapali")));
@@ -106,6 +137,22 @@ public class HpTotemClient implements ClientModInitializer {
                         "HP Totem insan modu: " + (human ? "acik" : "kapali")));
                     return 1;
                 }))
+                .then(ClientCommandManager.literal("speed")
+                    .executes(ctx -> {
+                        ctx.getSource().sendFeedback(Text.literal(
+                            "HP Totem hiz: " + speed + "/10 (1 yavas, 10 cok hizli)"));
+                        return 1;
+                    })
+                    .then(ClientCommandManager.argument("level", IntegerArgumentType.integer(1, 10))
+                        .executes(ctx -> {
+                            applySpeed(IntegerArgumentType.getInteger(ctx, "level"));
+                            resetState();
+                            save();
+                            ctx.getSource().sendFeedback(Text.literal(
+                                "HP Totem hiz: " + speed + "/10 | gecikme: " + delay
+                                    + "+0-" + jitter + " tick"));
+                            return 1;
+                        })))
                 .then(ClientCommandManager.literal("jitter")
                     .executes(ctx -> {
                         ctx.getSource().sendFeedback(Text.literal(
@@ -115,6 +162,7 @@ public class HpTotemClient implements ClientModInitializer {
                     .then(ClientCommandManager.argument("ticks", IntegerArgumentType.integer(0, 40))
                         .executes(ctx -> {
                             jitter = IntegerArgumentType.getInteger(ctx, "ticks");
+                            waitTarget = -1;
                             save();
                             ctx.getSource().sendFeedback(Text.literal(
                                 "HP Totem rastgelelik: 0-" + jitter + " tick"));
@@ -161,10 +209,12 @@ public class HpTotemClient implements ClientModInitializer {
         if (openedByUs && !(s instanceof InventoryScreen)) {
             openedByUs = false;
         }
+        // Sandik, firin gibi baska bir kutu aciksa dokunma
         if (s instanceof HandledScreen && !(s instanceof InventoryScreen)) {
             return;
         }
 
+        // Islem bittikten sonra envanteri kapat
         if (closeWait >= 0) {
             if (closeWait > 0) {
                 closeWait--;
@@ -211,6 +261,7 @@ public class HpTotemClient implements ClientModInitializer {
             return;
         }
 
+        // Tepki suresi
         if (waitTarget < 0) {
             waitTarget = delay + ((human && jitter > 0) ? rnd.nextInt(jitter + 1) : 0);
         }
@@ -222,7 +273,7 @@ public class HpTotemClient implements ClientModInitializer {
         if (useGui && s == null) {
             client.setScreen(new InventoryScreen(p));
             openedByUs = true;
-            openWait = human ? 1 + rnd.nextInt(3) : 0;
+            openWait = human ? rnd.nextInt(holdMax + 1) : 0;
             return;
         }
 
@@ -231,6 +282,7 @@ public class HpTotemClient implements ClientModInitializer {
             return;
         }
 
+        // Mouse'u totemin uzerine getir, tiklama sonraki tick'te
         if (moveMouse && s instanceof InventoryScreen) {
             int target = doEquip ? totemSlot : findRestoreSlot(handler, p);
             if (target != -1) {
@@ -240,7 +292,7 @@ public class HpTotemClient implements ClientModInitializer {
                     }
                     if (stepMove(client)) {
                         mouseSlot = target;
-                        holdTicks = human ? 1 + rnd.nextInt(3) : 0;
+                        holdTicks = human ? rnd.nextInt(holdMax + 1) : 0;
                     }
                     return;
                 }
@@ -256,7 +308,7 @@ public class HpTotemClient implements ClientModInitializer {
         } else {
             restore(client, p, handler);
         }
-        cooldown = human ? 2 + rnd.nextInt(3) : 2;
+        cooldown = human ? 2 + rnd.nextInt(holdMax + 1) : 2;
         waited = 0;
         waitTarget = -1;
         mouseSlot = -1;
@@ -265,7 +317,7 @@ public class HpTotemClient implements ClientModInitializer {
 
         if (openedByUs && s instanceof InventoryScreen) {
             if (human) {
-                closeWait = 1 + rnd.nextInt(3);
+                closeWait = rnd.nextInt(holdMax + 1);
             } else {
                 s.close();
                 openedByUs = false;
@@ -291,9 +343,12 @@ public class HpTotemClient implements ClientModInitializer {
         startX = cx[0];
         startY = cy[0];
 
-        moveTotal = human ? 3 + rnd.nextInt(4) : 1;
+        int span = Math.max(0, moveMax - moveMin);
+        moveTotal = human ? Math.max(1, moveMin + rnd.nextInt(span + 1)) : 1;
         moveTick = 0;
-        wobble = human ? (rnd.nextDouble() * 2.0 - 1.0) * 6.0 * scale : 0.0;
+        // Hizli oyuncularda eğri daha az
+        double wob = Math.min(6.0, moveTotal * 1.5);
+        wobble = human ? (rnd.nextDouble() * 2.0 - 1.0) * wob * scale : 0.0;
         moveTarget = slotIndex;
         moving = true;
     }
@@ -409,8 +464,12 @@ public class HpTotemClient implements ClientModInitializer {
                 enabled = Boolean.parseBoolean(pr.getProperty("enabled", "true"));
                 moveMouse = Boolean.parseBoolean(pr.getProperty("mouse", "true"));
                 human = Boolean.parseBoolean(pr.getProperty("human", "true"));
-                delay = Integer.parseInt(pr.getProperty("delay", "10"));
-                jitter = Integer.parseInt(pr.getProperty("jitter", "6"));
+                // Eski ayar dosyalarinda "speed" yoksa varsayilan hiz (8) kalir
+                if (pr.getProperty("speed") != null) {
+                    applySpeed(Integer.parseInt(pr.getProperty("speed")));
+                    delay = Integer.parseInt(pr.getProperty("delay", String.valueOf(delay)));
+                    jitter = Integer.parseInt(pr.getProperty("jitter", String.valueOf(jitter)));
+                }
             }
         } catch (Exception ignored) {
         }
@@ -424,6 +483,7 @@ public class HpTotemClient implements ClientModInitializer {
             pr.setProperty("enabled", String.valueOf(enabled));
             pr.setProperty("mouse", String.valueOf(moveMouse));
             pr.setProperty("human", String.valueOf(human));
+            pr.setProperty("speed", String.valueOf(speed));
             pr.setProperty("delay", String.valueOf(delay));
             pr.setProperty("jitter", String.valueOf(jitter));
             try (OutputStream out = Files.newOutputStream(configPath)) {
