@@ -11,6 +11,7 @@ import net.fabricmc.loader.api.FabricLoader;
 import net.minecraft.block.Blocks;
 import net.minecraft.client.MinecraftClient;
 import net.minecraft.client.network.ClientPlayerEntity;
+import net.minecraft.client.option.KeyBinding;
 import net.minecraft.client.util.InputUtil;
 import net.minecraft.client.world.ClientWorld;
 import net.minecraft.entity.Entity;
@@ -22,6 +23,7 @@ import net.minecraft.util.hit.HitResult;
 import net.minecraft.util.math.BlockPos;
 import net.minecraft.util.math.Vec3d;
 import org.lwjgl.glfw.GLFW;
+import org.lwjgl.glfw.GLFWMouseButtonCallback;
 
 import java.io.IOException;
 import java.nio.file.Files;
@@ -37,6 +39,7 @@ public class TriggerBotClient implements ClientModInitializer {
     private static boolean useCooldown = false;
     private static boolean randomize = true;
     private static boolean criticalsOnly = false;
+    private static boolean simulateClicks = true; // true: gerçek fare tıklaması gibi (CPS sayaçları görür)
 
     // ---- Tuş ataması (Kontroller menüsünde görünmez) ----
     private static InputUtil.Key bindKey = null;
@@ -46,6 +49,7 @@ public class TriggerBotClient implements ClientModInitializer {
     private static PlayerEntity lastTarget = null;
     private static long reactionUntil = 0L;
     private static long nextAttackAt = 0L;
+    private static boolean clickHeld = false;
 
     private static final Random random = new Random();
 
@@ -56,7 +60,32 @@ public class TriggerBotClient implements ClientModInitializer {
     public void onInitializeClient() {
         loadBind();
         registerCommands();
-        ClientTickEvents.END_CLIENT_TICK.register(TriggerBotClient::onTick);
+        // Tık, tick'in başında basılır (oyun aynı tick'te işler), sonunda bırakılır
+        ClientTickEvents.START_CLIENT_TICK.register(TriggerBotClient::onStartTick);
+        ClientTickEvents.END_CLIENT_TICK.register(TriggerBotClient::onEndTick);
+    }
+
+    // ---- Fare tıklaması simülasyonu ----
+    /**
+     * Oyunun kendi fare callback'ini çağırarak sol tuşa basılmış/bırakılmış gibi yapar.
+     * Böylece Mouse sınıfı, KeyBinding ve CPS sayaçları bunu gerçek tık olarak görür.
+     */
+    private static void setLeftMouse(MinecraftClient client, boolean press) {
+        long window = client.getWindow().getHandle();
+        GLFWMouseButtonCallback cb = GLFW.glfwSetMouseButtonCallback(window, null);
+        GLFW.glfwSetMouseButtonCallback(window, cb); // callback'i hemen geri koy
+        if (cb != null) {
+            cb.invoke(window, GLFW.GLFW_MOUSE_BUTTON_LEFT,
+                    press ? GLFW.GLFW_PRESS : GLFW.GLFW_RELEASE, 0);
+        } else {
+            // Yedek yol: tuşu doğrudan KeyBinding sistemine bildir
+            InputUtil.Key key = InputUtil.fromTranslationKey(
+                    client.options.attackKey.getBoundKeyTranslationKey());
+            KeyBinding.setKeyPressed(key, press);
+            if (press) {
+                KeyBinding.onKeyPressed(key);
+            }
+        }
     }
 
     // ---- Hedef bulma ----
@@ -87,8 +116,16 @@ public class TriggerBotClient implements ClientModInitializer {
         return false;
     }
 
-    // ---- Ana mantık ----
-    private static void onTick(MinecraftClient client) {
+    // ---- Tick sonu: basılı tıkı bırak ----
+    private static void onEndTick(MinecraftClient client) {
+        if (clickHeld) {
+            setLeftMouse(client, false);
+            clickHeld = false;
+        }
+    }
+
+    // ---- Tick başı: ana mantık ----
+    private static void onStartTick(MinecraftClient client) {
         handleBind(client);
 
         if (!enabled) return;
@@ -127,8 +164,14 @@ public class TriggerBotClient implements ClientModInitializer {
             if (!canCrit) return;
         }
 
-        client.interactionManager.attackEntity(self, victim);
-        self.swingHand(Hand.MAIN_HAND);
+        if (simulateClicks) {
+            // Gerçek sol tık gibi: oyun bunu bu tick'te kendi tıklaması olarak işler
+            setLeftMouse(client, true);
+            clickHeld = true;
+        } else {
+            client.interactionManager.attackEntity(self, victim);
+            self.swingHand(Hand.MAIN_HAND);
+        }
 
         long delay = 1000L / Math.max(1, cps);
         if (randomize) {
@@ -275,6 +318,13 @@ public class TriggerBotClient implements ClientModInitializer {
                             reply(ctx.getSource(), "Sadece crit: " + onOff(criticalsOnly));
                             return 1;
                         }))
+                    .then(ClientCommandManager.literal("sim")
+                        .executes(ctx -> {
+                            simulateClicks = !simulateClicks;
+                            reply(ctx.getSource(), "Tıklama simülasyonu (CPS sayaçta görünür): "
+                                    + onOff(simulateClicks));
+                            return 1;
+                        }))
                     .then(ClientCommandManager.literal("status")
                         .executes(ctx -> {
                             reply(ctx.getSource(), "TriggerBot: " + onOff(enabled)
@@ -284,6 +334,7 @@ public class TriggerBotClient implements ClientModInitializer {
                                     + " §7| Cooldown: " + onOff(useCooldown)
                                     + " §7| İnsan gibi: " + onOff(randomize)
                                     + " §7| Crit: " + onOff(criticalsOnly)
+                                    + " §7| Tık sim: " + onOff(simulateClicks)
                                     + " §7| Arkadaş: §e" + LoCokClient.count());
                             return 1;
                         }))
@@ -298,4 +349,4 @@ public class TriggerBotClient implements ClientModInitializer {
     private static void reply(FabricClientCommandSource src, String msg) {
         src.sendFeedback(Text.literal("§8[§bLogi§8] §f" + msg));
     }
-          }
+}
