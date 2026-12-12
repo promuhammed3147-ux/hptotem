@@ -2,6 +2,7 @@ package com.example.hptotem;
 
 import com.mojang.brigadier.arguments.IntegerArgumentType;
 import com.mojang.brigadier.arguments.StringArgumentType;
+import net.fabricmc.api.ClientModInitializer;
 import net.fabricmc.fabric.api.client.command.v2.ClientCommandManager;
 import net.fabricmc.fabric.api.client.command.v2.ClientCommandRegistrationCallback;
 import net.fabricmc.fabric.api.client.command.v2.FabricClientCommandSource;
@@ -29,16 +30,16 @@ import java.util.Locale;
 import java.util.Random;
 import java.util.Set;
 
-public class TriggerBot {
+public class TriggerBotClient implements ClientModInitializer {
 
     // ---- Ayarlar ----
     private static boolean enabled = false;
-    private static int cps = 10;                  // 1-20
-    private static boolean useCooldown = false;   // true: silah cooldown'u dolunca vurur
-    private static boolean randomize = true;      // cps'e rastgele sapma ekler
-    private static boolean criticalsOnly = false; // true: sadece düşerken (crit) vurur
+    private static int cps = 10;
+    private static boolean useCooldown = false;
+    private static boolean randomize = true;
+    private static boolean criticalsOnly = false;
 
-    // ---- Tuş ataması (Kontroller menüsünde görünmez, GLFW ile doğrudan okunur) ----
+    // ---- Tuş ataması (Kontroller menüsünde görünmez) ----
     private static InputUtil.Key bindKey = null;
     private static boolean bindWasDown = false;
 
@@ -51,11 +52,12 @@ public class TriggerBot {
     private static final Path BIND_FILE =
             FabricLoader.getInstance().getConfigDir().resolve("hptotem-bind.txt");
 
-    public static void init() {
+    @Override
+    public void onInitializeClient() {
         loadFriends();
         loadBind();
         registerCommands();
-        ClientTickEvents.END_CLIENT_TICK.register(TriggerBot::onTick);
+        ClientTickEvents.END_CLIENT_TICK.register(TriggerBotClient::onTick);
     }
 
     // ---- Ana mantık ----
@@ -65,19 +67,17 @@ public class TriggerBot {
         if (!enabled) return;
         ClientPlayerEntity self = client.player;
         if (self == null || client.world == null || client.interactionManager == null) return;
-        if (client.currentScreen != null) return; // envanter/sohbet açıkken vurma
+        if (client.currentScreen != null) return;
         if (!self.isAlive() || self.isSpectator()) return;
 
-        // Vanilla crosshairTarget blokların arkasındaki varlıkları zaten döndürmez
-        // (duvar arkası vurmaz). Aşağıda ek olarak canSee kontrolü de var.
         HitResult hit = client.crosshairTarget;
         if (!(hit instanceof EntityHitResult ehr)) return;
 
         Entity target = ehr.getEntity();
-        if (!(target instanceof PlayerEntity victim)) return; // sadece oyuncular
+        if (!(target instanceof PlayerEntity victim)) return;
         if (victim == self || !victim.isAlive() || victim.isSpectator()) return;
         if (isFriend(victim.getGameProfile().getName())) return;
-        if (!self.canSee(victim)) return; // duvar arkası kontrolü
+        if (!self.canSee(victim)) return;
 
         long now = System.currentTimeMillis();
         if (now < nextAttackAt) return;
@@ -95,7 +95,6 @@ public class TriggerBot {
 
         long delay = 1000L / Math.max(1, cps);
         if (randomize) {
-            // %25'e kadar rastgele sapma
             long jitter = (long) (delay * 0.25 * (random.nextDouble() * 2 - 1));
             delay = Math.max(50L, delay + jitter);
         }
@@ -108,7 +107,6 @@ public class TriggerBot {
             bindWasDown = false;
             return;
         }
-        // Chat/envanter vb. açıkken tuş algılanmasın
         if (client.currentScreen != null) {
             bindWasDown = false;
             return;
@@ -129,17 +127,14 @@ public class TriggerBot {
         bindWasDown = down;
     }
 
-    /**
-     * Girilen ismi tuşa çevirir.
-     * Örnekler: r, f, g, x, f6, space, left.shift, right.alt, mouse4, mouse5
-     */
     private static InputUtil.Key parseKey(String raw) {
         String s = raw.toLowerCase(Locale.ROOT).trim();
         try {
             if (s.startsWith("mouse")) {
                 int n = Integer.parseInt(s.substring(5));
-                // Sol/sağ tık atanmasın, yoksa oyun kullanılamaz
-                if (n < 3) return null;
+                if (n < 3) {
+                    return null;
+                }
                 return InputUtil.fromTranslationKey("key.mouse." + n);
             }
             return InputUtil.fromTranslationKey("key.keyboard." + s);
@@ -152,9 +147,12 @@ public class TriggerBot {
         try {
             if (Files.exists(BIND_FILE)) {
                 String s = Files.readString(BIND_FILE).trim();
-                if (!s.isEmpty()) bindKey = InputUtil.fromTranslationKey(s);
+                if (!s.isEmpty()) {
+                    bindKey = InputUtil.fromTranslationKey(s);
+                }
             }
-        } catch (Exception ignored) {
+        } catch (Exception e) {
+            bindKey = null;
         }
     }
 
@@ -165,7 +163,8 @@ public class TriggerBot {
             } else {
                 Files.writeString(BIND_FILE, bindKey.getTranslationKey());
             }
-        } catch (IOException ignored) {
+        } catch (IOException e) {
+            // yoksay
         }
     }
 
@@ -179,10 +178,13 @@ public class TriggerBot {
             if (Files.exists(FRIENDS_FILE)) {
                 for (String line : Files.readAllLines(FRIENDS_FILE)) {
                     String n = line.trim().toLowerCase(Locale.ROOT);
-                    if (!n.isEmpty()) friends.add(n);
+                    if (!n.isEmpty()) {
+                        friends.add(n);
+                    }
                 }
             }
-        } catch (IOException ignored) {
+        } catch (IOException e) {
+            // yoksay
         }
     }
 
@@ -193,7 +195,8 @@ public class TriggerBot {
                 copy = new ArrayList<>(friends);
             }
             Files.write(FRIENDS_FILE, copy);
-        } catch (IOException ignored) {
+        } catch (IOException e) {
+            // yoksay
         }
     }
 
@@ -202,14 +205,12 @@ public class TriggerBot {
         ClientCommandRegistrationCallback.EVENT.register((dispatcher, registryAccess) -> {
             dispatcher.register(
                 ClientCommandManager.literal("logi")
-                    // /logi -> aç/kapa
                     .executes(ctx -> {
                         enabled = !enabled;
                         nextAttackAt = 0L;
                         reply(ctx.getSource(), "TriggerBot: " + onOff(enabled));
                         return 1;
                     })
-                    // /logi cps <1-20>
                     .then(ClientCommandManager.literal("cps")
                         .then(ClientCommandManager.argument("deger", IntegerArgumentType.integer(1, 20))
                             .executes(ctx -> {
@@ -217,7 +218,6 @@ public class TriggerBot {
                                 reply(ctx.getSource(), "CPS: §e" + cps);
                                 return 1;
                             })))
-                    // /logi bind <tus> | /logi bind none
                     .then(ClientCommandManager.literal("bind")
                         .executes(ctx -> {
                             reply(ctx.getSource(), "Atanmış tuş: §e"
@@ -243,35 +243,30 @@ public class TriggerBot {
                                     return 0;
                                 }
                                 bindKey = key;
-                                // Tuşa basılı tutuyorsan hemen toggle olmasın
                                 bindWasDown = true;
                                 saveBind();
                                 reply(ctx.getSource(), "Tuş atandı: §e"
                                         + key.getLocalizedText().getString());
                                 return 1;
                             })))
-                    // /logi cooldown
                     .then(ClientCommandManager.literal("cooldown")
                         .executes(ctx -> {
                             useCooldown = !useCooldown;
                             reply(ctx.getSource(), "Cooldown modu: " + onOff(useCooldown));
                             return 1;
                         }))
-                    // /logi random
                     .then(ClientCommandManager.literal("random")
                         .executes(ctx -> {
                             randomize = !randomize;
                             reply(ctx.getSource(), "Rastgele CPS: " + onOff(randomize));
                             return 1;
                         }))
-                    // /logi crit
                     .then(ClientCommandManager.literal("crit")
                         .executes(ctx -> {
                             criticalsOnly = !criticalsOnly;
                             reply(ctx.getSource(), "Sadece crit: " + onOff(criticalsOnly));
                             return 1;
                         }))
-                    // /logi status
                     .then(ClientCommandManager.literal("status")
                         .executes(ctx -> {
                             reply(ctx.getSource(), "TriggerBot: " + onOff(enabled)
@@ -284,7 +279,6 @@ public class TriggerBot {
                                     + " §7| Arkadaş: §e" + friends.size());
                             return 1;
                         }))
-                    // /logi friends ...
                     .then(ClientCommandManager.literal("friends")
                         .then(ClientCommandManager.literal("add")
                             .then(ClientCommandManager.argument("isim", StringArgumentType.word())
@@ -323,4 +317,4 @@ public class TriggerBot {
     private static void reply(FabricClientCommandSource src, String msg) {
         src.sendFeedback(Text.literal("§8[§bLogi§8] §f" + msg));
     }
-                          }
+}
