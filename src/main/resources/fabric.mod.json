@@ -9,7 +9,7 @@
   "entrypoints": {
     "client": [
       "com.example.hptotem.HpTotemClient"
-      "com.example.autorocket.AutoRocketClient"
+      
     ]
   },
   "depends": {
