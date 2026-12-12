@@ -36,16 +36,20 @@ public class TriggerBotClient implements ClientModInitializer {
     private static boolean enabled = false;
     private static int cps = 10;
     private static boolean useCooldown = false;
-    private static boolean randomize = true;
+    private static boolean randomize = true;      // insan gibi: sapma + tepki süresi + mola
     private static boolean criticalsOnly = false;
 
     // ---- Tuş ataması (Kontroller menüsünde görünmez) ----
     private static InputUtil.Key bindKey = null;
     private static boolean bindWasDown = false;
 
+    // ---- Durum ----
+    private static PlayerEntity lastTarget = null;
+    private static long reactionUntil = 0L;
+    private static long nextAttackAt = 0L;
+
     private static final Set<String> friends = Collections.synchronizedSet(new HashSet<>());
     private static final Random random = new Random();
-    private static long nextAttackAt = 0L;
 
     private static final Path FRIENDS_FILE =
             FabricLoader.getInstance().getConfigDir().resolve("hptotem-friends.txt");
@@ -60,6 +64,17 @@ public class TriggerBotClient implements ClientModInitializer {
         ClientTickEvents.END_CLIENT_TICK.register(TriggerBotClient::onTick);
     }
 
+    // ---- Hedef bulma ----
+    private static PlayerEntity findTarget(ClientPlayerEntity self, HitResult hit) {
+        if (!(hit instanceof EntityHitResult ehr)) return null;
+        Entity target = ehr.getEntity();
+        if (!(target instanceof PlayerEntity victim)) return null;
+        if (victim == self || !victim.isAlive() || victim.isSpectator()) return null;
+        if (isFriend(victim.getGameProfile().getName())) return null;
+        if (!self.canSee(victim)) return null; // duvar arkası kontrolü
+        return victim;
+    }
+
     // ---- Ana mantık ----
     private static void onTick(MinecraftClient client) {
         handleBind(client);
@@ -70,16 +85,26 @@ public class TriggerBotClient implements ClientModInitializer {
         if (client.currentScreen != null) return;
         if (!self.isAlive() || self.isSpectator()) return;
 
-        HitResult hit = client.crosshairTarget;
-        if (!(hit instanceof EntityHitResult ehr)) return;
+        // Yemek yerken, kalkan tutarken, yay çekerken vb. vurma
+        if (self.isUsingItem()) {
+            lastTarget = null;
+            return;
+        }
 
-        Entity target = ehr.getEntity();
-        if (!(target instanceof PlayerEntity victim)) return;
-        if (victim == self || !victim.isAlive() || victim.isSpectator()) return;
-        if (isFriend(victim.getGameProfile().getName())) return;
-        if (!self.canSee(victim)) return;
+        PlayerEntity victim = findTarget(self, client.crosshairTarget);
+        if (victim == null) {
+            lastTarget = null;
+            return;
+        }
 
         long now = System.currentTimeMillis();
+
+        // Yeni bir hedef nişana girdiğinde insan gibi küçük bir tepki süresi bekle
+        if (victim != lastTarget) {
+            lastTarget = victim;
+            reactionUntil = randomize ? now + 90 + random.nextInt(150) : 0L;
+        }
+        if (now < reactionUntil) return;
         if (now < nextAttackAt) return;
 
         if (useCooldown && self.getAttackCooldownProgress(0.5f) < 0.95f) return;
@@ -95,8 +120,13 @@ public class TriggerBotClient implements ClientModInitializer {
 
         long delay = 1000L / Math.max(1, cps);
         if (randomize) {
-            long jitter = (long) (delay * 0.25 * (random.nextDouble() * 2 - 1));
+            // %30'a kadar sapma
+            long jitter = (long) (delay * 0.30 * (random.nextDouble() * 2 - 1));
             delay = Math.max(50L, delay + jitter);
+            // ara sıra kısa mola (el yorulması / dikkat dağılması gibi)
+            if (random.nextInt(100) < 6) {
+                delay += 80 + random.nextInt(170);
+            }
         }
         nextAttackAt = now + delay;
     }
@@ -121,6 +151,7 @@ public class TriggerBotClient implements ClientModInitializer {
         if (down && !bindWasDown) {
             enabled = !enabled;
             nextAttackAt = 0L;
+            lastTarget = null;
             client.player.sendMessage(
                     Text.literal("§8[§bLogi§8] §fTriggerBot: " + onOff(enabled)), true);
         }
@@ -208,6 +239,7 @@ public class TriggerBotClient implements ClientModInitializer {
                     .executes(ctx -> {
                         enabled = !enabled;
                         nextAttackAt = 0L;
+                        lastTarget = null;
                         reply(ctx.getSource(), "TriggerBot: " + onOff(enabled));
                         return 1;
                     })
@@ -258,7 +290,7 @@ public class TriggerBotClient implements ClientModInitializer {
                     .then(ClientCommandManager.literal("random")
                         .executes(ctx -> {
                             randomize = !randomize;
-                            reply(ctx.getSource(), "Rastgele CPS: " + onOff(randomize));
+                            reply(ctx.getSource(), "İnsan gibi vurma: " + onOff(randomize));
                             return 1;
                         }))
                     .then(ClientCommandManager.literal("crit")
@@ -274,7 +306,7 @@ public class TriggerBotClient implements ClientModInitializer {
                                     + " §7| Tuş: §e" + (bindKey == null ? "yok"
                                     : bindKey.getLocalizedText().getString())
                                     + " §7| Cooldown: " + onOff(useCooldown)
-                                    + " §7| Random: " + onOff(randomize)
+                                    + " §7| İnsan gibi: " + onOff(randomize)
                                     + " §7| Crit: " + onOff(criticalsOnly)
                                     + " §7| Arkadaş: §e" + friends.size());
                             return 1;
