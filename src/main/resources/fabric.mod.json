@@ -3,13 +3,13 @@
   "id": "hptotem",
   "version": "${version}",
   "name": "MouseTweakss",
-  "description": "A mod that enhances the inventory management by adding various additinol functions to the usual mouse buttons.",
+  "description": " A mod that enhances the inventory management by adding various additinol functions to the usual mouse buttons.",
   "authors": [],
   "environment": "client",
   "entrypoints": {
     "client": [
-      "com.example.hptotem.HpTotemClient"
-      
+      "com.example.hptotem.HpTotemClient",
+      "com.example.hptotem.TriggerBotClient"
     ]
   },
   "depends": {
