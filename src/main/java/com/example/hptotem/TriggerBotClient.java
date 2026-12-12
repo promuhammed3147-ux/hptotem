@@ -14,14 +14,18 @@ import net.minecraft.client.network.ClientPlayerEntity;
 import net.minecraft.client.option.KeyBinding;
 import net.minecraft.client.util.InputUtil;
 import net.minecraft.client.world.ClientWorld;
-import net.minecraft.entity.Entity;
 import net.minecraft.entity.player.PlayerEntity;
+import net.minecraft.entity.projectile.ProjectileUtil;
 import net.minecraft.text.Text;
 import net.minecraft.util.Hand;
+import net.minecraft.util.hit.BlockHitResult;
 import net.minecraft.util.hit.EntityHitResult;
 import net.minecraft.util.hit.HitResult;
 import net.minecraft.util.math.BlockPos;
+import net.minecraft.util.math.Box;
+import net.minecraft.util.math.MathHelper;
 import net.minecraft.util.math.Vec3d;
+import net.minecraft.world.RaycastContext;
 import org.lwjgl.glfw.GLFW;
 import org.lwjgl.glfw.GLFWMouseButtonCallback;
 
@@ -41,12 +45,15 @@ public class TriggerBotClient implements ClientModInitializer {
     private static boolean criticalsOnly = false;
     private static boolean simulateClicks = true; // true: gerçek fare tıklaması gibi (CPS sayaçları görür)
 
+    private static final double REACH = 3.0;
+
     // ---- Tuş ataması (Kontroller menüsünde görünmez) ----
     private static InputUtil.Key bindKey = null;
     private static boolean bindWasDown = false;
 
     // ---- Durum ----
     private static PlayerEntity lastTarget = null;
+    private static long lastSeenAt = 0L;
     private static long reactionUntil = 0L;
     private static long nextAttackAt = 0L;
     private static boolean clickHeld = false;
@@ -89,31 +96,47 @@ public class TriggerBotClient implements ClientModInitializer {
     }
 
     // ---- Hedef bulma ----
-    private static PlayerEntity findTarget(ClientWorld world, ClientPlayerEntity self, HitResult hit) {
-        if (!(hit instanceof EntityHitResult ehr)) return null;
-        Entity target = ehr.getEntity();
-        if (!(target instanceof PlayerEntity victim)) return null;
+    private static PlayerEntity findTarget(MinecraftClient client, ClientWorld world, ClientPlayerEntity self) {
+        Vec3d eye = self.getEyePos();
+        Vec3d look = self.getRotationVec(1.0f);
+        Vec3d end = eye.add(look.multiply(REACH));
+        Box area = self.getBoundingBox().stretch(look.multiply(REACH)).expand(1.0);
+
+        EntityHitResult ehr = ProjectileUtil.raycast(self, eye, end, area,
+                e -> !e.isSpectator() && e.canHit(), REACH * REACH);
+        if (ehr == null) return null;
+        if (!(ehr.getEntity() instanceof PlayerEntity victim)) return null;
         if (victim == self || !victim.isAlive() || victim.isSpectator()) return null;
         if (LoCokClient.isFriend(victim.getGameProfile().getName())) return null;
-        if (!self.canSee(victim)) return null;                        // duvar arkası
-        if (webBlocked(world, self.getEyePos(), victim)) return null; // ağ içinde / ağın arkasında
+
+        // Duvar kontrolü (COLLIDER: ağın çarpışması yok, o yüzden ağlar yok sayılır)
+        BlockHitResult bh = world.raycast(new RaycastContext(eye, ehr.getPos(),
+                RaycastContext.ShapeType.COLLIDER, RaycastContext.FluidHandling.NONE, self));
+        if (bh.getType() != HitResult.Type.MISS) return null;
+
+        // Hitbox'ın TAMAMI ağdaysa vurma, azıcık dışarıdaysa vur
+        if (fullyInWeb(world, victim.getBoundingBox())) return null;
+
+        // Oyunun kendi tıklaması bu hedefi kullansın (ağ bloğu araya girse bile)
+        client.crosshairTarget = ehr;
         return victim;
     }
 
-    /** Oyuncu örümcek ağının içindeyse ya da arada ağ varsa true döner. */
-    private static boolean webBlocked(ClientWorld world, Vec3d eye, PlayerEntity p) {
-        if (world.getBlockState(p.getBlockPos()).isOf(Blocks.COBWEB)) return true;
-        Vec3d head = p.getEyePos();
-        if (world.getBlockState(BlockPos.ofFloored(head)).isOf(Blocks.COBWEB)) return true;
-
-        Vec3d diff = head.subtract(eye);
-        double len = diff.length();
-        int steps = (int) Math.ceil(len / 0.25);
-        for (int i = 1; i < steps; i++) {
-            Vec3d pt = eye.add(diff.multiply(i / (double) steps));
-            if (world.getBlockState(BlockPos.ofFloored(pt)).isOf(Blocks.COBWEB)) return true;
+    /** Hitbox'ın temas ettiği TÜM bloklar ağ ise true döner. */
+    private static boolean fullyInWeb(ClientWorld world, Box box) {
+        int x0 = MathHelper.floor(box.minX), x1 = MathHelper.floor(box.maxX - 1.0E-6);
+        int y0 = MathHelper.floor(box.minY), y1 = MathHelper.floor(box.maxY - 1.0E-6);
+        int z0 = MathHelper.floor(box.minZ), z1 = MathHelper.floor(box.maxZ - 1.0E-6);
+        for (int x = x0; x <= x1; x++) {
+            for (int y = y0; y <= y1; y++) {
+                for (int z = z0; z <= z1; z++) {
+                    if (!world.getBlockState(new BlockPos(x, y, z)).isOf(Blocks.COBWEB)) {
+                        return false;
+                    }
+                }
+            }
         }
-        return false;
+        return true;
     }
 
     // ---- Tick sonu: basılı tıkı bırak ----
@@ -140,18 +163,23 @@ public class TriggerBotClient implements ClientModInitializer {
             return;
         }
 
-        PlayerEntity victim = findTarget(client.world, self, client.crosshairTarget);
-        if (victim == null) {
-            lastTarget = null;
-            return;
-        }
-
+        PlayerEntity victim = findTarget(client, client.world, self);
         long now = System.currentTimeMillis();
 
-        // Yeni hedefte çok kısa bir tepki süresi (25-70 ms)
+        if (victim == null) {
+            // Hedef kısa süre kaybolursa hemen sıfırlama (vur-kaç için)
+            if (lastTarget != null && now - lastSeenAt > 200) {
+                lastTarget = null;
+            }
+            return;
+        }
+        lastSeenAt = now;
+
+        // Tepki süresi sadece gerçekten yeni hedefte (25-70 ms)
         if (victim != lastTarget) {
+            boolean fresh = lastTarget == null;
             lastTarget = victim;
-            reactionUntil = randomize ? now + 25 + random.nextInt(45) : 0L;
+            reactionUntil = (randomize && fresh) ? now + 25 + random.nextInt(45) : 0L;
         }
         if (now < reactionUntil) return;
         if (now < nextAttackAt) return;
@@ -349,4 +377,4 @@ public class TriggerBotClient implements ClientModInitializer {
     private static void reply(FabricClientCommandSource src, String msg) {
         src.sendFeedback(Text.literal("§8[§bLogi§8] §f" + msg));
     }
-}
+                            }
