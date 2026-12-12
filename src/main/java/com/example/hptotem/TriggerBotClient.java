@@ -163,4 +163,164 @@ public class TriggerBot {
             if (bindKey == null) {
                 Files.deleteIfExists(BIND_FILE);
             } else {
-                Files.writeString(BIND_FIL
+                Files.writeString(BIND_FILE, bindKey.getTranslationKey());
+            }
+        } catch (IOException ignored) {
+        }
+    }
+
+    // ---- Arkadaş işlemleri ----
+    private static boolean isFriend(String name) {
+        return friends.contains(name.toLowerCase(Locale.ROOT));
+    }
+
+    private static void loadFriends() {
+        try {
+            if (Files.exists(FRIENDS_FILE)) {
+                for (String line : Files.readAllLines(FRIENDS_FILE)) {
+                    String n = line.trim().toLowerCase(Locale.ROOT);
+                    if (!n.isEmpty()) friends.add(n);
+                }
+            }
+        } catch (IOException ignored) {
+        }
+    }
+
+    private static void saveFriends() {
+        try {
+            List<String> copy;
+            synchronized (friends) {
+                copy = new ArrayList<>(friends);
+            }
+            Files.write(FRIENDS_FILE, copy);
+        } catch (IOException ignored) {
+        }
+    }
+
+    // ---- Komutlar ----
+    private static void registerCommands() {
+        ClientCommandRegistrationCallback.EVENT.register((dispatcher, registryAccess) -> {
+            dispatcher.register(
+                ClientCommandManager.literal("logi")
+                    // /logi -> aç/kapa
+                    .executes(ctx -> {
+                        enabled = !enabled;
+                        nextAttackAt = 0L;
+                        reply(ctx.getSource(), "TriggerBot: " + onOff(enabled));
+                        return 1;
+                    })
+                    // /logi cps <1-20>
+                    .then(ClientCommandManager.literal("cps")
+                        .then(ClientCommandManager.argument("deger", IntegerArgumentType.integer(1, 20))
+                            .executes(ctx -> {
+                                cps = IntegerArgumentType.getInteger(ctx, "deger");
+                                reply(ctx.getSource(), "CPS: §e" + cps);
+                                return 1;
+                            })))
+                    // /logi bind <tus> | /logi bind none
+                    .then(ClientCommandManager.literal("bind")
+                        .executes(ctx -> {
+                            reply(ctx.getSource(), "Atanmış tuş: §e"
+                                    + (bindKey == null ? "yok"
+                                    : bindKey.getLocalizedText().getString()));
+                            return 1;
+                        })
+                        .then(ClientCommandManager.argument("tus", StringArgumentType.word())
+                            .executes(ctx -> {
+                                String raw = StringArgumentType.getString(ctx, "tus");
+                                if (raw.equalsIgnoreCase("none") || raw.equalsIgnoreCase("yok")
+                                        || raw.equalsIgnoreCase("clear")) {
+                                    bindKey = null;
+                                    bindWasDown = false;
+                                    saveBind();
+                                    reply(ctx.getSource(), "Tuş ataması §ckaldırıldı§f.");
+                                    return 1;
+                                }
+                                InputUtil.Key key = parseKey(raw);
+                                if (key == null) {
+                                    reply(ctx.getSource(), "§cGeçersiz tuş: §e" + raw
+                                            + " §7(örn: r, g, x, f6, space, left.alt, mouse4)");
+                                    return 0;
+                                }
+                                bindKey = key;
+                                // Tuşa basılı tutuyorsan hemen toggle olmasın
+                                bindWasDown = true;
+                                saveBind();
+                                reply(ctx.getSource(), "Tuş atandı: §e"
+                                        + key.getLocalizedText().getString());
+                                return 1;
+                            })))
+                    // /logi cooldown
+                    .then(ClientCommandManager.literal("cooldown")
+                        .executes(ctx -> {
+                            useCooldown = !useCooldown;
+                            reply(ctx.getSource(), "Cooldown modu: " + onOff(useCooldown));
+                            return 1;
+                        }))
+                    // /logi random
+                    .then(ClientCommandManager.literal("random")
+                        .executes(ctx -> {
+                            randomize = !randomize;
+                            reply(ctx.getSource(), "Rastgele CPS: " + onOff(randomize));
+                            return 1;
+                        }))
+                    // /logi crit
+                    .then(ClientCommandManager.literal("crit")
+                        .executes(ctx -> {
+                            criticalsOnly = !criticalsOnly;
+                            reply(ctx.getSource(), "Sadece crit: " + onOff(criticalsOnly));
+                            return 1;
+                        }))
+                    // /logi status
+                    .then(ClientCommandManager.literal("status")
+                        .executes(ctx -> {
+                            reply(ctx.getSource(), "TriggerBot: " + onOff(enabled)
+                                    + " §7| CPS: §e" + cps
+                                    + " §7| Tuş: §e" + (bindKey == null ? "yok"
+                                    : bindKey.getLocalizedText().getString())
+                                    + " §7| Cooldown: " + onOff(useCooldown)
+                                    + " §7| Random: " + onOff(randomize)
+                                    + " §7| Crit: " + onOff(criticalsOnly)
+                                    + " §7| Arkadaş: §e" + friends.size());
+                            return 1;
+                        }))
+                    // /logi friends ...
+                    .then(ClientCommandManager.literal("friends")
+                        .then(ClientCommandManager.literal("add")
+                            .then(ClientCommandManager.argument("isim", StringArgumentType.word())
+                                .executes(ctx -> {
+                                    String name = StringArgumentType.getString(ctx, "isim");
+                                    friends.add(name.toLowerCase(Locale.ROOT));
+                                    saveFriends();
+                                    reply(ctx.getSource(), "§a" + name + " §7arkadaş eklendi.");
+                                    return 1;
+                                })))
+                        .then(ClientCommandManager.literal("remove")
+                            .then(ClientCommandManager.argument("isim", StringArgumentType.word())
+                                .executes(ctx -> {
+                                    String name = StringArgumentType.getString(ctx, "isim");
+                                    boolean removed = friends.remove(name.toLowerCase(Locale.ROOT));
+                                    saveFriends();
+                                    reply(ctx.getSource(), removed
+                                            ? "§c" + name + " §7arkadaşlıktan çıkarıldı."
+                                            : "§e" + name + " §7listede yok.");
+                                    return 1;
+                                })))
+                        .then(ClientCommandManager.literal("list")
+                            .executes(ctx -> {
+                                reply(ctx.getSource(), "Arkadaşlar: §e"
+                                        + (friends.isEmpty() ? "(boş)" : String.join(", ", friends)));
+                                return 1;
+                            })))
+            );
+        });
+    }
+
+    private static String onOff(boolean v) {
+        return v ? "§aAÇIK" : "§cKAPALI";
+    }
+
+    private static void reply(FabricClientCommandSource src, String msg) {
+        src.sendFeedback(Text.literal("§8[§bLogi§8] §f" + msg));
+    }
+                          }
