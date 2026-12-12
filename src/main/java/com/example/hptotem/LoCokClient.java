@@ -186,4 +186,4 @@ public class LoCokClient implements ClientModInitializer {
     private static void reply(FabricClientCommandSource src, String msg) {
         src.sendFeedback(Text.literal("§8[§bLoÇok§8] §f" + msg));
     }
-          }
+}
