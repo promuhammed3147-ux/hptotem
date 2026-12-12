@@ -35,6 +35,9 @@ public class HpTotemClient implements ClientModInitializer {
     private boolean moveMouse = true;
     private Path configPath;
 
+    // Cift totem modu: -1 = kapali, 0-8 = hotbar slotu (komutta 1-9)
+    private int doubleSlot = -1;
+
     private boolean openedByUs = false;
     private int cooldown = 0;
     private int waited = 0;
@@ -47,6 +50,12 @@ public class HpTotemClient implements ClientModInitializer {
     // Totemden önce offhand'de olan item
     private Item savedItem = null;
     private int savedSlot = -1;
+
+    // Cift totem durumu
+    private boolean pairActive = false;   // slota totem koyduk, ikisi bitmedi
+    private boolean offPopped = false;    // offhand'deki totem patladi
+    private boolean lastOffTotem = false;
+    private boolean ourSwap = false;      // offhand degisimini biz yaptik
 
     @Override
     public void onInitializeClient() {
@@ -67,13 +76,15 @@ public class HpTotemClient implements ClientModInitializer {
                     ctx.getSource().sendFeedback(Text.literal(
                         "HP Totem [" + (enabled ? "ACIK" : "KAPALI") + "] | esik: " + hearts
                             + " kalp | gecikme: " + delay + " tick (" + (delay / 20.0) + " sn)"
-                            + " | mouse: " + (moveMouse ? "acik" : "kapali")));
+                            + " | mouse: " + (moveMouse ? "acik" : "kapali")
+                            + " | cift totem: " + (doubleSlot < 0 ? "kapali" : "slot " + (doubleSlot + 1))));
                     return 1;
                 })
                 .then(ClientCommandManager.literal("toggle").executes(ctx -> {
                     enabled = !enabled;
                     save();
                     resetState();
+                    resetDouble();
                     ctx.getSource().sendFeedback(Text.literal("HP Totem: " + (enabled ? "acik" : "kapali")));
                     return 1;
                 }))
@@ -83,6 +94,27 @@ public class HpTotemClient implements ClientModInitializer {
                     ctx.getSource().sendFeedback(Text.literal("HP Totem mouse hareketi: " + (moveMouse ? "acik" : "kapali")));
                     return 1;
                 }))
+                .then(ClientCommandManager.literal("double")
+                    .executes(ctx -> {
+                        ctx.getSource().sendFeedback(Text.literal("HP Totem cift totem: "
+                            + (doubleSlot < 0 ? "kapali" : "slot " + (doubleSlot + 1))));
+                        return 1;
+                    })
+                    .then(ClientCommandManager.literal("off").executes(ctx -> {
+                        doubleSlot = -1;
+                        resetDouble();
+                        save();
+                        ctx.getSource().sendFeedback(Text.literal("HP Totem cift totem: kapali"));
+                        return 1;
+                    }))
+                    .then(ClientCommandManager.argument("slot", IntegerArgumentType.integer(1, 9))
+                        .executes(ctx -> {
+                            doubleSlot = IntegerArgumentType.getInteger(ctx, "slot") - 1;
+                            resetDouble();
+                            save();
+                            ctx.getSource().sendFeedback(Text.literal("HP Totem cift totem slotu: " + (doubleSlot + 1)));
+                            return 1;
+                        })))
                 .then(ClientCommandManager.literal("delay")
                     .executes(ctx -> {
                         ctx.getSource().sendFeedback(Text.literal("HP Totem gecikme: " + delay + " tick (" + (delay / 20.0) + " sn)"));
@@ -107,10 +139,38 @@ public class HpTotemClient implements ClientModInitializer {
 
     private void tick(MinecraftClient client) {
         ClientPlayerEntity p = client.player;
+        if (p == null || !p.isAlive()) {
+            resetDouble();
+        }
         if (!enabled || p == null || client.interactionManager == null || !p.isAlive() || p.isSpectator()) {
             resetState();
             return;
         }
+
+        PlayerScreenHandler handler = p.playerScreenHandler;
+        Item offItem = p.getOffHandStack().getItem();
+        boolean offTotem = offItem == Items.TOTEM_OF_UNDYING;
+        boolean offEmpty = p.getOffHandStack().isEmpty();
+        boolean low = p.getHealth() <= hearts * 2.0f;
+        boolean dbl = doubleSlot >= 0;
+        boolean slotHas = dbl && p.getInventory().getStack(doubleSlot).isOf(Items.TOTEM_OF_UNDYING);
+
+        // Offhand'deki totem patladi mi? (biz degistirmediysek ve totem yok olduysa)
+        if (lastOffTotem && !offTotem && !ourSwap) {
+            offPopped = true;
+        }
+        ourSwap = false;
+        lastOffTotem = offTotem;
+
+        // Cift totem: ikisi de bittiyse yeni tura izin ver
+        if (!dbl) {
+            pairActive = false;
+            offPopped = false;
+        } else if (pairActive && offPopped && !slotHas && !offTotem) {
+            pairActive = false;
+            offPopped = false;
+        }
+
         if (cooldown > 0) {
             cooldown--;
             return;
@@ -131,17 +191,20 @@ public class HpTotemClient implements ClientModInitializer {
             return;
         }
 
-        PlayerScreenHandler handler = p.playerScreenHandler;
-        Item offItem = p.getOffHandStack().getItem();
-        boolean offTotem = offItem == Items.TOTEM_OF_UNDYING;
-        boolean offEmpty = p.getOffHandStack().isEmpty();
-        boolean low = p.getHealth() <= hearts * 2.0f;
-        int totemIdx = findTotem(p);
+        // Offhand icin totem ara (cift modda rezerve slotu atla)
+        int totemIdx = findTotem(p, dbl ? doubleSlot : -1);
+        if (totemIdx == -1 && dbl && !pairActive) {
+            totemIdx = findTotem(p, -1);
+        }
+        // Offhand totemi patladiysa, slottaki totem de bitmeden yenisini alma
+        boolean blocked = dbl && pairActive && offPopped;
+        boolean canEquip = totemIdx != -1 && !blocked;
 
         int target = -1;
         boolean isEquip = false;
+        boolean isFill = false;
 
-        if (low && !offTotem && totemIdx != -1) {
+        if (low && !offTotem && canEquip) {
             // Totem tak
             target = totemIdx;
             isEquip = true;
@@ -150,7 +213,7 @@ public class HpTotemClient implements ClientModInitializer {
                 // Offhand'e baska bir sey konmus, geri alma iptal
                 savedItem = null;
             } else {
-                boolean wantRestore = offTotem ? !low : (!low || totemIdx == -1);
+                boolean wantRestore = offTotem ? !low : (!low || !canEquip);
                 if (wantRestore) {
                     int idx = findSaved(p);
                     if (idx == -1) {
@@ -159,6 +222,15 @@ public class HpTotemClient implements ClientModInitializer {
                         target = idx;
                     }
                 }
+            }
+        }
+
+        // Cift totem: offhand'de totem varsa, belirlenen slota da totem koy
+        if (target == -1 && dbl && low && offTotem && !slotHas && !pairActive) {
+            int fillIdx = findTotem(p, doubleSlot);
+            if (fillIdx != -1) {
+                target = fillIdx;
+                isFill = true;
             }
         }
 
@@ -172,32 +244,39 @@ public class HpTotemClient implements ClientModInitializer {
             return;
         }
 
-        if (isEquip && waited < delay) {
+        if ((isEquip || isFill) && waited < delay) {
             waited++;
             return;
         }
 
         Item before = offEmpty ? null : offItem;
 
-        if (swapWithOffhand(client, p, s, handler, target)) {
-            if (isEquip) {
-                if (before != null) {
-                    savedItem = before;
-                    savedSlot = target;
-                }
+        int button = isFill ? doubleSlot : 40;
+        if (swapSlots(client, p, s, handler, target, button)) {
+            if (isFill) {
+                pairActive = true;
+                offPopped = false;
             } else {
-                savedItem = null;
-                savedSlot = -1;
+                ourSwap = true;
+                if (isEquip) {
+                    if (before != null) {
+                        savedItem = before;
+                        savedSlot = target;
+                    }
+                } else {
+                    savedItem = null;
+                    savedSlot = -1;
+                }
             }
             waited = 0;
         }
     }
 
-    // idx: 0-35 envanter indeksi. Tamamlandiginda true doner.
-    private boolean swapWithOffhand(MinecraftClient client, ClientPlayerEntity p, Screen s,
-                                    PlayerScreenHandler handler, int idx) {
+    // idx: 0-35 envanter indeksi. button: 40 = offhand, 0-8 = hotbar slotu. Tamamlandiginda true doner.
+    private boolean swapSlots(MinecraftClient client, ClientPlayerEntity p, Screen s,
+                              PlayerScreenHandler handler, int idx, int button) {
         if (idx < 9) {
-            if (p.getInventory().selectedSlot != idx) {
+            if (button == 40 && p.getInventory().selectedSlot != idx) {
                 if (prevSelected == -1) {
                     prevSelected = p.getInventory().selectedSlot;
                 }
@@ -205,7 +284,7 @@ public class HpTotemClient implements ClientModInitializer {
                 return false; // bir sonraki tickte swap
             }
 
-            client.interactionManager.clickSlot(handler.syncId, idx + 36, 40, SlotActionType.SWAP, p);
+            client.interactionManager.clickSlot(handler.syncId, idx + 36, button, SlotActionType.SWAP, p);
             cooldown = 2;
             if (prevSelected != -1) {
                 pendingSelect = prevSelected;
@@ -228,7 +307,7 @@ public class HpTotemClient implements ClientModInitializer {
                 return false;
             }
 
-            client.interactionManager.clickSlot(handler.syncId, idx, 40, SlotActionType.SWAP, p);
+            client.interactionManager.clickSlot(handler.syncId, idx, button, SlotActionType.SWAP, p);
             cooldown = 2;
             mouseSlot = -1;
 
@@ -241,15 +320,15 @@ public class HpTotemClient implements ClientModInitializer {
         return false;
     }
 
-    // Once envanter (9-35), bitince hotbar (0-8)
-    private int findTotem(ClientPlayerEntity p) {
+    // Once envanter (9-35), bitince hotbar (0-8). exclude: atlanacak indeks (-1 = yok)
+    private int findTotem(ClientPlayerEntity p, int exclude) {
         for (int i = 9; i <= 35; i++) {
-            if (p.getInventory().getStack(i).isOf(Items.TOTEM_OF_UNDYING)) {
+            if (i != exclude && p.getInventory().getStack(i).isOf(Items.TOTEM_OF_UNDYING)) {
                 return i;
             }
         }
         for (int i = 0; i <= 8; i++) {
-            if (p.getInventory().getStack(i).isOf(Items.TOTEM_OF_UNDYING)) {
+            if (i != exclude && p.getInventory().getStack(i).isOf(Items.TOTEM_OF_UNDYING)) {
                 return i;
             }
         }
@@ -303,6 +382,13 @@ public class HpTotemClient implements ClientModInitializer {
         pendingSelect = -1;
     }
 
+    private void resetDouble() {
+        pairActive = false;
+        offPopped = false;
+        lastOffTotem = false;
+        ourSwap = false;
+    }
+
     private void load() {
         try {
             if (Files.exists(configPath)) {
@@ -314,6 +400,7 @@ public class HpTotemClient implements ClientModInitializer {
                 enabled = Boolean.parseBoolean(pr.getProperty("enabled", "true"));
                 moveMouse = Boolean.parseBoolean(pr.getProperty("mouse", "true"));
                 delay = Integer.parseInt(pr.getProperty("delay", "0"));
+                doubleSlot = Integer.parseInt(pr.getProperty("double", "-1"));
             }
         } catch (Exception ignored) {
         }
@@ -326,10 +413,11 @@ public class HpTotemClient implements ClientModInitializer {
             pr.setProperty("enabled", String.valueOf(enabled));
             pr.setProperty("mouse", String.valueOf(moveMouse));
             pr.setProperty("delay", String.valueOf(delay));
+            pr.setProperty("double", String.valueOf(doubleSlot));
             try (OutputStream out = Files.newOutputStream(configPath)) {
                 pr.store(out, "HP Totem");
             }
         } catch (Exception ignored) {
         }
     }
-    }
+                                                          }
