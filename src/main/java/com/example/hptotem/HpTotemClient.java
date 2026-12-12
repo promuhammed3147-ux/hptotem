@@ -158,6 +158,9 @@ public class HpTotemClient implements ClientModInitializer {
         // Offhand'deki totem patladi mi? (biz degistirmediysek ve totem yok olduysa)
         if (lastOffTotem && !offTotem && !ourSwap) {
             offPopped = true;
+            if (slotHas) {
+                p.getInventory().selectedSlot = doubleSlot; // slottaki totemi ele al
+            }
         }
         ourSwap = false;
         lastOffTotem = offTotem;
@@ -235,6 +238,10 @@ public class HpTotemClient implements ClientModInitializer {
         }
 
         if (target == -1) {
+            // Can dusukken slottaki totem elde kalsin (ana el totemi once patlar)
+            if (dbl && low && slotHas && p.getInventory().selectedSlot != doubleSlot) {
+                p.getInventory().selectedSlot = doubleSlot;
+            }
             waited = 0;
             mouseSlot = -1;
             if (openedByUs && s != null) {
@@ -256,6 +263,7 @@ public class HpTotemClient implements ClientModInitializer {
             if (isFill) {
                 pairActive = true;
                 offPopped = false;
+                p.getInventory().selectedSlot = doubleSlot; // totemi ele al
             } else {
                 ourSwap = true;
                 if (isEquip) {
@@ -420,4 +428,4 @@ public class HpTotemClient implements ClientModInitializer {
         } catch (Exception ignored) {
         }
     }
-                                                          }
+}
