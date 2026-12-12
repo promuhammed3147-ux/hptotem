@@ -8,15 +8,19 @@ import net.fabricmc.fabric.api.client.command.v2.ClientCommandRegistrationCallba
 import net.fabricmc.fabric.api.client.command.v2.FabricClientCommandSource;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
 import net.fabricmc.loader.api.FabricLoader;
+import net.minecraft.block.Blocks;
 import net.minecraft.client.MinecraftClient;
 import net.minecraft.client.network.ClientPlayerEntity;
 import net.minecraft.client.util.InputUtil;
+import net.minecraft.client.world.ClientWorld;
 import net.minecraft.entity.Entity;
 import net.minecraft.entity.player.PlayerEntity;
 import net.minecraft.text.Text;
 import net.minecraft.util.Hand;
 import net.minecraft.util.hit.EntityHitResult;
 import net.minecraft.util.hit.HitResult;
+import net.minecraft.util.math.BlockPos;
+import net.minecraft.util.math.Vec3d;
 import org.lwjgl.glfw.GLFW;
 
 import java.io.IOException;
@@ -36,7 +40,7 @@ public class TriggerBotClient implements ClientModInitializer {
     private static boolean enabled = false;
     private static int cps = 10;
     private static boolean useCooldown = false;
-    private static boolean randomize = true;      // insan gibi: sapma + tepki süresi + mola
+    private static boolean randomize = true;
     private static boolean criticalsOnly = false;
 
     // ---- Tuş ataması (Kontroller menüsünde görünmez) ----
@@ -65,14 +69,31 @@ public class TriggerBotClient implements ClientModInitializer {
     }
 
     // ---- Hedef bulma ----
-    private static PlayerEntity findTarget(ClientPlayerEntity self, HitResult hit) {
+    private static PlayerEntity findTarget(ClientWorld world, ClientPlayerEntity self, HitResult hit) {
         if (!(hit instanceof EntityHitResult ehr)) return null;
         Entity target = ehr.getEntity();
         if (!(target instanceof PlayerEntity victim)) return null;
         if (victim == self || !victim.isAlive() || victim.isSpectator()) return null;
         if (isFriend(victim.getGameProfile().getName())) return null;
-        if (!self.canSee(victim)) return null; // duvar arkası kontrolü
+        if (!self.canSee(victim)) return null;                      // duvar arkası
+        if (webBlocked(world, self.getEyePos(), victim)) return null; // ağ içinde / ağın arkasında
         return victim;
+    }
+
+    /** Oyuncu örümcek ağının içindeyse ya da arada ağ varsa true döner. */
+    private static boolean webBlocked(ClientWorld world, Vec3d eye, PlayerEntity p) {
+        if (world.getBlockState(p.getBlockPos()).isOf(Blocks.COBWEB)) return true;
+        Vec3d head = p.getEyePos();
+        if (world.getBlockState(BlockPos.ofFloored(head)).isOf(Blocks.COBWEB)) return true;
+
+        Vec3d diff = head.subtract(eye);
+        double len = diff.length();
+        int steps = (int) Math.ceil(len / 0.25);
+        for (int i = 1; i < steps; i++) {
+            Vec3d pt = eye.add(diff.multiply(i / (double) steps));
+            if (world.getBlockState(BlockPos.ofFloored(pt)).isOf(Blocks.COBWEB)) return true;
+        }
+        return false;
     }
 
     // ---- Ana mantık ----
@@ -91,7 +112,7 @@ public class TriggerBotClient implements ClientModInitializer {
             return;
         }
 
-        PlayerEntity victim = findTarget(self, client.crosshairTarget);
+        PlayerEntity victim = findTarget(client.world, self, client.crosshairTarget);
         if (victim == null) {
             lastTarget = null;
             return;
@@ -120,10 +141,8 @@ public class TriggerBotClient implements ClientModInitializer {
 
         long delay = 1000L / Math.max(1, cps);
         if (randomize) {
-            // %30'a kadar sapma
             long jitter = (long) (delay * 0.30 * (random.nextDouble() * 2 - 1));
             delay = Math.max(50L, delay + jitter);
-            // ara sıra kısa mola (el yorulması / dikkat dağılması gibi)
             if (random.nextInt(100) < 6) {
                 delay += 80 + random.nextInt(170);
             }
@@ -131,7 +150,7 @@ public class TriggerBotClient implements ClientModInitializer {
         nextAttackAt = now + delay;
     }
 
-    // ---- Tuşla aç/kapa ----
+    // ---- Tuşla aç/kapa (sessiz, ekrana yazı çıkmaz) ----
     private static void handleBind(MinecraftClient client) {
         if (bindKey == null || client.player == null) {
             bindWasDown = false;
@@ -152,8 +171,6 @@ public class TriggerBotClient implements ClientModInitializer {
             enabled = !enabled;
             nextAttackAt = 0L;
             lastTarget = null;
-            client.player.sendMessage(
-                    Text.literal("§8[§bLogi§8] §fTriggerBot: " + onOff(enabled)), true);
         }
         bindWasDown = down;
     }
