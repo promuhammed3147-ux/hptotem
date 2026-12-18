@@ -1,11 +1,13 @@
+package com.example.hptotem;
+
 import com.mojang.brigadier.arguments.StringArgumentType;
 import net.fabricmc.api.ClientModInitializer;
 import net.fabricmc.fabric.api.client.command.v2.ClientCommandManager;
 import net.fabricmc.fabric.api.client.command.v2.ClientCommandRegistrationCallback;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
 import net.fabricmc.loader.api.FabricLoader;
-import net.minecraft.client.Minecraft;
-import net.minecraft.network.chat.Component;
+import net.minecraft.client.MinecraftClient;
+import net.minecraft.text.Text;
 import org.lwjgl.glfw.GLFW;
 
 import java.io.InputStream;
@@ -49,28 +51,28 @@ public class ElytraPredictModule implements ClientModInitializer {
             dispatcher.register(ClientCommandManager.literal("tl")
                 .executes(ctx -> {
                     setEnabled(!enabled);
-                    ctx.getSource().sendFeedback(Component.literal(statusText()));
+                    ctx.getSource().sendFeedback(Text.literal(statusText()));
                     return 1;
                 })
                 .then(ClientCommandManager.literal("on").executes(ctx -> {
                     setEnabled(true);
-                    ctx.getSource().sendFeedback(Component.literal(statusText()));
+                    ctx.getSource().sendFeedback(Text.literal(statusText()));
                     return 1;
                 }))
                 .then(ClientCommandManager.literal("off").executes(ctx -> {
                     setEnabled(false);
-                    ctx.getSource().sendFeedback(Component.literal(statusText()));
+                    ctx.getSource().sendFeedback(Text.literal(statusText()));
                     return 1;
                 }))
                 .then(ClientCommandManager.literal("unbind").executes(ctx -> {
                     bindName = "none";
                     save();
-                    ctx.getSource().sendFeedback(Component.literal("TL tusu kaldirildi"));
+                    ctx.getSource().sendFeedback(Text.literal("TL tusu kaldirildi"));
                     return 1;
                 }))
                 .then(ClientCommandManager.literal("bind")
                     .executes(ctx -> {
-                        ctx.getSource().sendFeedback(Component.literal("TL tusu: " + bindName.toUpperCase()));
+                        ctx.getSource().sendFeedback(Text.literal("TL tusu: " + bindName.toUpperCase()));
                         return 1;
                     })
                     .then(ClientCommandManager.argument("key", StringArgumentType.word())
@@ -79,25 +81,25 @@ public class ElytraPredictModule implements ClientModInitializer {
                             if (name.equals("none") || name.equals("clear")) {
                                 bindName = "none";
                                 save();
-                                ctx.getSource().sendFeedback(Component.literal("TL tusu kaldirildi"));
+                                ctx.getSource().sendFeedback(Text.literal("TL tusu kaldirildi"));
                                 return 1;
                             }
                             if (parseKey(name) == -1) {
-                                ctx.getSource().sendFeedback(Component.literal(
+                                ctx.getSource().sendFeedback(Text.literal(
                                     "Gecersiz tus. Ornek: r, f6, space, lalt, lctrl, insert, up"));
                                 return 0;
                             }
                             bindName = name;
                             save();
-                            ctx.getSource().sendFeedback(Component.literal(
+                            ctx.getSource().sendFeedback(Text.literal(
                                 "TL tusu: " + bindName.toUpperCase()));
                             return 1;
                         })))));
     }
 
     private static void tick() {
-        Minecraft mc = Minecraft.getInstance();
-        if (mc.player == null || mc.screen != null) {
+        MinecraftClient mc = MinecraftClient.getInstance();
+        if (mc.player == null || mc.currentScreen != null) {
             return;
         }
         int key = parseKey(bindName);
@@ -112,7 +114,7 @@ public class ElytraPredictModule implements ClientModInitializer {
         boolean down = GLFW.glfwGetKey(window, key) == GLFW.GLFW_PRESS;
         if (down && !wasDown) {
             setEnabled(!enabled);
-            mc.player.displayClientMessage(Component.literal(statusText()), true);
+            mc.player.sendMessage(Text.literal(statusText()), true);
         }
         wasDown = down;
     }
