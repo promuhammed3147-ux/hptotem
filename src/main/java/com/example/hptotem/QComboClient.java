@@ -10,6 +10,7 @@ import net.fabricmc.loader.api.FabricLoader;
 import net.minecraft.block.Blocks;
 import net.minecraft.client.MinecraftClient;
 import net.minecraft.client.network.ClientPlayerEntity;
+import net.minecraft.client.option.KeyBinding;
 import net.minecraft.client.util.InputUtil;
 import net.minecraft.entity.player.PlayerEntity;
 import net.minecraft.item.Item;
@@ -17,6 +18,8 @@ import net.minecraft.item.ItemStack;
 import net.minecraft.item.Items;
 import net.minecraft.text.Text;
 import net.minecraft.util.Hand;
+import net.minecraft.util.hit.EntityHitResult;
+import net.minecraft.util.hit.HitResult;
 import net.minecraft.util.math.BlockPos;
 import net.minecraft.util.math.MathHelper;
 import net.minecraft.util.math.Vec3d;
@@ -28,18 +31,20 @@ import java.util.*;
 public class QComboClient implements ClientModInitializer {
 
     // ---- Ayarlar ----
-    private static boolean enabled = false;
+    // Mod her zaman acik, ac/kapa yok. Combo'yu bind tusu baslatir/durdurur.
     private static int keyCode = GLFW.GLFW_KEY_R;
-    private static int fireworkDelay = 4;
+    private static int fireworkDelay = 1;           // iki fisek arasi min tick (hizli)
     private static final Set<String> friends = new HashSet<>();
     private static final double HIT_RANGE = 3.0;
+    private static final double ATTACK_RANGE = 3.0; // sadece 3 blok icindeki oyuncuya vurur
     private static final double LOCK_RANGE = 50.0;
-    private static final float TURN_SPEED = 55f;   // tick basina max derece
-    private static final float TURN_EASE = 0.5f;   // yaklastikca yavaslama orani
-    private static final float TURN_MIN = 2.5f;    // minimum donus adimi
-    private static final float JITTER = 1.2f;      // insan titremesi (derece)
-    private static final int FLY_AWAY_TICKS = 10;
-    private static final int REBOOST_TICKS = 25;
+    private static final float TURN_SPEED = 90f;    // tick basina max derece
+    private static final float TURN_EASE = 0.7f;    // yaklastikca yavaslama orani
+    private static final float TURN_MIN = 4f;       // minimum donus adimi
+    private static final float JITTER = 1.0f;       // insan titremesi (derece)
+    private static final float ATTACK_ALIGN = 20f;  // vurus icin max sapma (derece)
+    private static final int FLY_AWAY_TICKS = 6;
+    private static final int REBOOST_TICKS = 15;
     private static final int MAX_PHASE_TICKS = 200;
 
     // ---- Fazlar ----
@@ -53,7 +58,6 @@ public class QComboClient implements ClientModInitializer {
     private static PlayerEntity target;
     private static int phase = ATTACK;
     private static int phaseTicks = 0;
-    private static int swordTicks = 0;
     private static int fwCooldown = 0;
     private static int originalSlot = 0;
     private static float jYaw = 0, jPitch = 0;
@@ -74,10 +78,7 @@ public class QComboClient implements ClientModInitializer {
         ClientCommandRegistrationCallback.EVENT.register((dispatcher, registryAccess) -> {
             dispatcher.register(ClientCommandManager.literal("modq")
                     .executes(ctx -> {
-                        enabled = !enabled;
-                        if (!enabled) running = false;
-                        save();
-                        ctx.getSource().sendFeedback(Text.literal("modq: " + (enabled ? "ACIK" : "KAPALI")));
+                        ctx.getSource().sendFeedback(Text.literal("modq: her zaman ACIK | fireworkdelay: " + fireworkDelay + " tick"));
                         return 1;
                     })
                     .then(ClientCommandManager.literal("bind").executes(ctx -> {
@@ -146,7 +147,7 @@ public class QComboClient implements ClientModInitializer {
         }
 
         boolean down = mc.currentScreen == null && InputUtil.isKeyPressed(window, keyCode);
-        if (enabled && down && !keyWasDown) {
+        if (down && !keyWasDown) {
             if (running) {
                 finish(p);
                 p.sendMessage(Text.literal("modq: durdu"), true);
@@ -193,7 +194,6 @@ public class QComboClient implements ClientModInitializer {
     private static void setPhase(int ph) {
         phase = ph;
         phaseTicks = 0;
-        swordTicks = 0;
     }
 
     // 0 = basildi, 1 = bekliyor, -1 = fisek yok
@@ -222,6 +222,19 @@ public class QComboClient implements ClientModInitializer {
         return true;
     }
 
+    // Sol tik simulasyonu: crosshair hedefin ustundeyse gercek tik gibi
+    // saldiri tusunu tetikler (bir sonraki tick'te vanilla doAttack calisir).
+    // Degilse dogrudan saldiri paketi + kol sallama gonderir.
+    private static void clickAttack(MinecraftClient mc, ClientPlayerEntity p) {
+        HitResult hr = mc.crosshairTarget;
+        if (hr instanceof EntityHitResult && ((EntityHitResult) hr).getEntity() == target) {
+            KeyBinding.onKeyPressed(InputUtil.fromTranslationKey(mc.options.attackKey.getBoundKeyTranslationKey()));
+        } else {
+            mc.interactionManager.attackEntity(p, target);
+            p.swingHand(Hand.MAIN_HAND);
+        }
+    }
+
     private static void runCombo(MinecraftClient mc, ClientPlayerEntity p) {
         if (target == null || !target.isAlive() || p.squaredDistanceTo(target) > LOCK_RANGE * LOCK_RANGE) {
             finish(p);
@@ -244,42 +257,36 @@ public class QComboClient implements ClientModInitializer {
                 turnTo(p, ang[0], ang[1]);
                 if (inWeb(mc, target)) { finish(p); return; }
                 double d2 = p.squaredDistanceTo(target);
-                if (d2 > (HIT_RANGE + 1.0) * (HIT_RANGE + 1.0)) {
+                if (d2 > (HIT_RANGE + 1.5) * (HIT_RANGE + 1.5)) {
                     equipFirework(p);
                     setPhase(APPROACH);
                     return;
                 }
-                boolean inRange = d2 <= HIT_RANGE * HIT_RANGE
+                boolean canHit = d2 <= ATTACK_RANGE * ATTACK_RANGE
                         && p.canSee(target)
-                        && isAligned(p, ang[0], ang[1]);
-                if (!inRange) {
-                    // vurus anina kadar elde fisek
-                    equipFirework(p);
-                    swordTicks = 0;
+                        && isAligned(p, ang[0], ang[1], ATTACK_ALIGN);
+                if (!canHit) {
+                    equipFirework(p);   // vurus anina kadar elde fisek
                     break;
                 }
-                // vurus ani: kilica gec
+                // vurus ani: kilica gec ve ayni tick'te tikla (cooldown beklemez)
                 if (!equipSword(p)) { finish(p); return; }
-                swordTicks++;
-                boolean cooldownOk = p.getAttackCooldownProgress(0.5f) >= 0.95f || swordTicks > 12;
-                if (cooldownOk) {
-                    mc.interactionManager.attackEntity(p, target);
-                    p.swingHand(Hand.MAIN_HAND);
-                    setPhase(SWAP_BACK);
-                }
+                clickAttack(mc, p);
+                setPhase(SWAP_BACK);
                 break;
             }
             case SWAP_BACK: {
-                // vurdan sonra tekrar fisege gec
-                equipFirework(p);
-                turnTo(p, ang[0] + 180f, -10f);
-                if (phaseTicks >= 2) setPhase(TURN_AWAY);
+                // tik bir sonraki tick basinda islenir; ondan sonra fisege don
+                if (phaseTicks >= 1) {
+                    equipFirework(p);
+                    snapTo(p, ang[0] + 180f, -10f);
+                    setPhase(FW_AWAY);
+                }
                 break;
             }
             case TURN_AWAY: {
-                float yaw = ang[0] + 180f;
-                turnTo(p, yaw, -10f);
-                if (isAligned(p, yaw, -10f) || phaseTicks > 10) setPhase(FW_AWAY);
+                snapTo(p, ang[0] + 180f, -10f);
+                setPhase(FW_AWAY);
                 break;
             }
             case FW_AWAY: {
@@ -296,9 +303,9 @@ public class QComboClient implements ClientModInitializer {
                 break;
             }
             case TURN_BACK: {
-                turnTo(p, ang[0], ang[1]);
+                snapTo(p, ang[0], ang[1]);
                 equipFirework(p);
-                if (isAligned(p, ang[0], ang[1]) || phaseTicks > 10) setPhase(FW_BACK);
+                setPhase(FW_BACK);
                 break;
             }
             case FW_BACK: {
@@ -312,7 +319,7 @@ public class QComboClient implements ClientModInitializer {
                 turnTo(p, ang[0], ang[1]);
                 equipFirework(p);
                 double d2 = p.squaredDistanceTo(target);
-                if (d2 <= HIT_RANGE * HIT_RANGE && p.canSee(target)) {
+                if (d2 <= ATTACK_RANGE * ATTACK_RANGE && p.canSee(target)) {
                     setPhase(ATTACK);
                     return;
                 }
@@ -344,9 +351,15 @@ public class QComboClient implements ClientModInitializer {
         p.setPitch(MathHelper.clamp(p.getPitch() + MathHelper.clamp(dPitch, -sPitch, sPitch), -90f, 90f));
     }
 
-    private static boolean isAligned(ClientPlayerEntity p, float wantYaw, float wantPitch) {
-        return Math.abs(MathHelper.wrapDegrees(wantYaw - p.getYaw())) < 8f
-                && Math.abs(wantPitch - p.getPitch()) < 8f;
+    // Aninda donus (kacis / geri donus icin, bekleme yok)
+    private static void snapTo(ClientPlayerEntity p, float yaw, float pitch) {
+        p.setYaw(yaw);
+        p.setPitch(MathHelper.clamp(pitch, -90f, 90f));
+    }
+
+    private static boolean isAligned(ClientPlayerEntity p, float wantYaw, float wantPitch, float tol) {
+        return Math.abs(MathHelper.wrapDegrees(wantYaw - p.getYaw())) < tol
+                && Math.abs(wantPitch - p.getPitch()) < tol;
     }
 
     private static int findSword(ClientPlayerEntity p) {
@@ -368,7 +381,6 @@ public class QComboClient implements ClientModInitializer {
     private static void save() {
         try (FileWriter w = new FileWriter(CFG)) {
             Properties pr = new Properties();
-            pr.setProperty("enabled", String.valueOf(enabled));
             pr.setProperty("key", String.valueOf(keyCode));
             pr.setProperty("fireworkdelay", String.valueOf(fireworkDelay));
             pr.setProperty("friends", String.join(",", friends));
@@ -381,9 +393,8 @@ public class QComboClient implements ClientModInitializer {
         try (FileReader r = new FileReader(CFG)) {
             Properties pr = new Properties();
             pr.load(r);
-            enabled = Boolean.parseBoolean(pr.getProperty("enabled", "false"));
             keyCode = Integer.parseInt(pr.getProperty("key", String.valueOf(GLFW.GLFW_KEY_R)));
-            fireworkDelay = Integer.parseInt(pr.getProperty("fireworkdelay", "4"));
+            fireworkDelay = Integer.parseInt(pr.getProperty("fireworkdelay", "1"));
             String f = pr.getProperty("friends", "");
             if (!f.isEmpty()) friends.addAll(Arrays.asList(f.split(",")));
         } catch (Exception ignored) {}
