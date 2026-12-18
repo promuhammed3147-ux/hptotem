@@ -14,6 +14,7 @@ import net.minecraft.client.network.ClientPlayerEntity;
 import net.minecraft.client.option.KeyBinding;
 import net.minecraft.client.util.InputUtil;
 import net.minecraft.client.world.ClientWorld;
+import net.minecraft.entity.Entity;
 import net.minecraft.entity.player.PlayerEntity;
 import net.minecraft.entity.projectile.ProjectileUtil;
 import net.minecraft.text.Text;
@@ -45,18 +46,17 @@ public class TriggerBotClient implements ClientModInitializer {
     private static boolean criticalsOnly = false;
     private static boolean simulateClicks = true; // true: gerçek fare tıklaması gibi (CPS sayaçları görür)
 
-    private static final double REACH = 3.0;
-
     // ---- Tuş ataması (Kontroller menüsünde görünmez) ----
     private static InputUtil.Key bindKey = null;
     private static boolean bindWasDown = false;
 
     // ---- Durum ----
     private static PlayerEntity lastTarget = null;
-    private static long lastSeenAt = 0L;
     private static long reactionUntil = 0L;
     private static long nextAttackAt = 0L;
     private static boolean clickHeld = false;
+    private static PlayerEntity clickVictim = null;   // bu tick'te tıkladığımız hedef
+    private static float clickBefore = 1.0f;          // tık anındaki saldırı cooldown ilerlemesi
 
     private static final Random random = new Random();
 
@@ -67,7 +67,7 @@ public class TriggerBotClient implements ClientModInitializer {
     public void onInitializeClient() {
         loadBind();
         registerCommands();
-        // Tık, tick'in başında basılır (oyun aynı tick'te işler), sonunda bırakılır
+        // Tık, tick'in başında basılır (oyun aynı tick'te işler), sonunda bırakılır ve doğrulanır
         ClientTickEvents.START_CLIENT_TICK.register(TriggerBotClient::onStartTick);
         ClientTickEvents.END_CLIENT_TICK.register(TriggerBotClient::onEndTick);
     }
@@ -96,54 +96,86 @@ public class TriggerBotClient implements ClientModInitializer {
     }
 
     // ---- Hedef bulma ----
-    private static PlayerEntity findTarget(MinecraftClient client, ClientWorld world, ClientPlayerEntity self) {
-        Vec3d eye = self.getEyePos();
-        Vec3d look = self.getRotationVec(1.0f);
-        Vec3d end = eye.add(look.multiply(REACH));
-        Box area = self.getBoundingBox().stretch(look.multiply(REACH)).expand(1.0);
+    private static EntityHitResult findTarget(MinecraftClient client, ClientWorld world,
+                                              ClientPlayerEntity self) {
+        HitResult vanilla = client.crosshairTarget;
+        EntityHitResult found = null;
 
-        EntityHitResult ehr = ProjectileUtil.raycast(self, eye, end, area,
-                e -> !e.isSpectator() && e.canHit(), REACH * REACH);
-        if (ehr == null) return null;
-        if (!(ehr.getEntity() instanceof PlayerEntity victim)) return null;
+        if (vanilla instanceof EntityHitResult ehr) {
+            found = ehr;
+        } else if (vanilla instanceof BlockHitResult bhr
+                && world.getBlockState(bhr.getBlockPos()).isOf(Blocks.COBWEB)) {
+            // Oyunun nişanı ağ bloğuna kilitlenir; ağın arkasındaki oyuncuyu kendi ışınımızla buluruz
+            found = rayThroughWeb(world, self);
+        }
+        if (found == null) return null;
+
+        Entity target = found.getEntity();
+        if (!(target instanceof PlayerEntity victim)) return null;
         if (victim == self || !victim.isAlive() || victim.isSpectator()) return null;
         if (LoCokClient.isFriend(victim.getGameProfile().getName())) return null;
+        if (!self.canSee(victim)) return null;       // duvar arkası
+        if (fullyInWeb(world, victim)) return null;  // tam ağın içinde
+        return found;
+    }
 
-        // Duvar kontrolü (COLLIDER: ağın çarpışması yok, o yüzden ağlar yok sayılır)
-        BlockHitResult bh = world.raycast(new RaycastContext(eye, ehr.getPos(),
+    /** Ağları (çarpışması yok) görmezden gelip nişan yönündeki ilk varlığı bulur. */
+    private static EntityHitResult rayThroughWeb(ClientWorld world, ClientPlayerEntity self) {
+        double reach = self.getEntityInteractionRange();
+        Vec3d start = self.getCameraPosVec(1.0f);
+        Vec3d dir = self.getRotationVec(1.0f);
+        Vec3d end = start.add(dir.multiply(reach));
+        Box box = self.getBoundingBox().stretch(dir.multiply(reach)).expand(1.0, 1.0, 1.0);
+
+        EntityHitResult res = ProjectileUtil.raycast(self, start, end, box,
+                en -> !en.isSpectator() && en.canHit(), reach * reach);
+        if (res == null) return null;
+
+        // Arada katı blok (duvar) varsa vurma. Ağın çarpışması olmadığı için engel sayılmaz.
+        BlockHitResult wall = world.raycast(new RaycastContext(start, res.getPos(),
                 RaycastContext.ShapeType.COLLIDER, RaycastContext.FluidHandling.NONE, self));
-        if (bh.getType() != HitResult.Type.MISS) return null;
-
-        // Hitbox'ın TAMAMI ağdaysa vurma, azıcık dışarıdaysa vur
-        if (fullyInWeb(world, victim.getBoundingBox())) return null;
-
-        // Oyunun kendi tıklaması bu hedefi kullansın (ağ bloğu araya girse bile)
-        client.crosshairTarget = ehr;
-        return victim;
+        if (wall.getType() != HitResult.Type.MISS) return null;
+        return res;
     }
 
-    /** Hitbox'ın temas ettiği TÜM bloklar ağ ise true döner. */
-    private static boolean fullyInWeb(ClientWorld world, Box box) {
-        int x0 = MathHelper.floor(box.minX), x1 = MathHelper.floor(box.maxX - 1.0E-6);
-        int y0 = MathHelper.floor(box.minY), y1 = MathHelper.floor(box.maxY - 1.0E-6);
-        int z0 = MathHelper.floor(box.minZ), z1 = MathHelper.floor(box.maxZ - 1.0E-6);
-        for (int x = x0; x <= x1; x++) {
-            for (int y = y0; y <= y1; y++) {
-                for (int z = z0; z <= z1; z++) {
-                    if (!world.getBlockState(new BlockPos(x, y, z)).isOf(Blocks.COBWEB)) {
-                        return false;
-                    }
-                }
-            }
-        }
-        return true;
+    /** Oyuncunun hem ayağı hem kafası ağ bloğundaysa (tam ağın içinde) true döner. */
+    private static boolean fullyInWeb(ClientWorld world, PlayerEntity p) {
+        boolean feet = world.getBlockState(p.getBlockPos()).isOf(Blocks.COBWEB);
+        boolean head = world.getBlockState(BlockPos.ofFloored(p.getEyePos())).isOf(Blocks.COBWEB);
+        return feet && head;
     }
 
-    // ---- Tick sonu: basılı tıkı bırak ----
+    /** Hedefin hitbox'ına göz hizasından menzil içinde mi? */
+    private static boolean inReach(ClientPlayerEntity self, PlayerEntity victim) {
+        Vec3d eye = self.getEyePos();
+        Box b = victim.getBoundingBox();
+        double x = MathHelper.clamp(eye.x, b.minX, b.maxX);
+        double y = MathHelper.clamp(eye.y, b.minY, b.maxY);
+        double z = MathHelper.clamp(eye.z, b.minZ, b.maxZ);
+        double reach = self.getEntityInteractionRange() + 0.3;
+        return eye.squaredDistanceTo(x, y, z) <= reach * reach;
+    }
+
+    // ---- Tick sonu: tıkı bırak ve vuruşu doğrula ----
     private static void onEndTick(MinecraftClient client) {
         if (clickHeld) {
             setLeftMouse(client, false);
             clickHeld = false;
+        }
+
+        if (clickVictim != null) {
+            PlayerEntity victim = clickVictim;
+            clickVictim = null;
+            ClientPlayerEntity self = client.player;
+            if (self != null && client.interactionManager != null && victim.isAlive()) {
+                // Vuruş gerçekleştiyse cooldown sıfırlanır, yani ilerleme tık öncesinden küçük olur.
+                // Küçük değilse oyun tıkı ıskalamıştır: vuruşu doğrudan yap.
+                float after = self.getAttackCooldownProgress(0.0f);
+                if (after >= clickBefore && inReach(self, victim)) {
+                    client.interactionManager.attackEntity(self, victim);
+                    self.swingHand(Hand.MAIN_HAND);
+                }
+            }
         }
     }
 
@@ -163,23 +195,19 @@ public class TriggerBotClient implements ClientModInitializer {
             return;
         }
 
-        PlayerEntity victim = findTarget(client, client.world, self);
-        long now = System.currentTimeMillis();
-
-        if (victim == null) {
-            // Hedef kısa süre kaybolursa hemen sıfırlama (vur-kaç için)
-            if (lastTarget != null && now - lastSeenAt > 200) {
-                lastTarget = null;
-            }
+        EntityHitResult hit = findTarget(client, client.world, self);
+        if (hit == null) {
+            lastTarget = null;
             return;
         }
-        lastSeenAt = now;
+        PlayerEntity victim = (PlayerEntity) hit.getEntity();
 
-        // Tepki süresi sadece gerçekten yeni hedefte (25-70 ms)
+        long now = System.currentTimeMillis();
+
+        // Yeni hedefte çok kısa bir tepki süresi (25-70 ms)
         if (victim != lastTarget) {
-            boolean fresh = lastTarget == null;
             lastTarget = victim;
-            reactionUntil = (randomize && fresh) ? now + 25 + random.nextInt(45) : 0L;
+            reactionUntil = randomize ? now + 25 + random.nextInt(45) : 0L;
         }
         if (now < reactionUntil) return;
         if (now < nextAttackAt) return;
@@ -193,7 +221,10 @@ public class TriggerBotClient implements ClientModInitializer {
         }
 
         if (simulateClicks) {
-            // Gerçek sol tık gibi: oyun bunu bu tick'te kendi tıklaması olarak işler
+            clickBefore = self.getAttackCooldownProgress(0.0f);
+            clickVictim = victim;
+            // Oyunun tıkı tam bu hedefe uygulaması için nişan hedefini ayarla
+            client.crosshairTarget = hit;
             setLeftMouse(client, true);
             clickHeld = true;
         } else {
@@ -377,4 +408,4 @@ public class TriggerBotClient implements ClientModInitializer {
     private static void reply(FabricClientCommandSource src, String msg) {
         src.sendFeedback(Text.literal("§8[§bLogi§8] §f" + msg));
     }
-                            }
+                                  }
