@@ -53,6 +53,7 @@ public class QComboClient implements ClientModInitializer {
     private static PlayerEntity target;
     private static int phase = ATTACK;
     private static int phaseTicks = 0;
+    private static int swordTicks = 0;
     private static int fwCooldown = 0;
     private static int originalSlot = 0;
     private static float jYaw = 0, jPitch = 0;
@@ -192,6 +193,7 @@ public class QComboClient implements ClientModInitializer {
     private static void setPhase(int ph) {
         phase = ph;
         phaseTicks = 0;
+        swordTicks = 0;
     }
 
     // 0 = basildi, 1 = bekliyor, -1 = fisek yok
@@ -208,6 +210,13 @@ public class QComboClient implements ClientModInitializer {
 
     private static boolean equipSword(ClientPlayerEntity p) {
         int slot = findSword(p);
+        if (slot == -1) return false;
+        p.getInventory().selectedSlot = slot;
+        return true;
+    }
+
+    private static boolean equipFirework(ClientPlayerEntity p) {
+        int slot = findItem(p, Items.FIREWORK_ROCKET);
         if (slot == -1) return false;
         p.getInventory().selectedSlot = slot;
         return true;
@@ -234,18 +243,26 @@ public class QComboClient implements ClientModInitializer {
             case ATTACK: {
                 turnTo(p, ang[0], ang[1]);
                 if (inWeb(mc, target)) { finish(p); return; }
-                if (!equipSword(p)) { finish(p); return; }
                 double d2 = p.squaredDistanceTo(target);
                 if (d2 > (HIT_RANGE + 1.0) * (HIT_RANGE + 1.0)) {
+                    equipFirework(p);
                     setPhase(APPROACH);
                     return;
                 }
-                boolean cooldownOk = p.getAttackCooldownProgress(0.5f) >= 0.95f || phaseTicks > 12;
-                boolean ok = d2 <= HIT_RANGE * HIT_RANGE
+                boolean inRange = d2 <= HIT_RANGE * HIT_RANGE
                         && p.canSee(target)
-                        && isAligned(p, ang[0], ang[1])
-                        && cooldownOk;
-                if (ok) {
+                        && isAligned(p, ang[0], ang[1]);
+                if (!inRange) {
+                    // vurus anina kadar elde fisek
+                    equipFirework(p);
+                    swordTicks = 0;
+                    break;
+                }
+                // vurus ani: kilica gec
+                if (!equipSword(p)) { finish(p); return; }
+                swordTicks++;
+                boolean cooldownOk = p.getAttackCooldownProgress(0.5f) >= 0.95f || swordTicks > 12;
+                if (cooldownOk) {
                     mc.interactionManager.attackEntity(p, target);
                     p.swingHand(Hand.MAIN_HAND);
                     setPhase(SWAP_BACK);
@@ -253,8 +270,8 @@ public class QComboClient implements ClientModInitializer {
                 break;
             }
             case SWAP_BACK: {
-                // vurdan sonra onceki iteme gec
-                p.getInventory().selectedSlot = originalSlot;
+                // vurdan sonra tekrar fisege gec
+                equipFirework(p);
                 turnTo(p, ang[0] + 180f, -10f);
                 if (phaseTicks >= 2) setPhase(TURN_AWAY);
                 break;
@@ -274,13 +291,13 @@ public class QComboClient implements ClientModInitializer {
             }
             case FLY_AWAY: {
                 turnTo(p, ang[0] + 180f, -10f);
-                equipSword(p);
+                equipFirework(p);
                 if (phaseTicks >= FLY_AWAY_TICKS) setPhase(TURN_BACK);
                 break;
             }
             case TURN_BACK: {
                 turnTo(p, ang[0], ang[1]);
-                equipSword(p);
+                equipFirework(p);
                 if (isAligned(p, ang[0], ang[1]) || phaseTicks > 10) setPhase(FW_BACK);
                 break;
             }
@@ -293,7 +310,7 @@ public class QComboClient implements ClientModInitializer {
             }
             case APPROACH: {
                 turnTo(p, ang[0], ang[1]);
-                equipSword(p);
+                equipFirework(p);
                 double d2 = p.squaredDistanceTo(target);
                 if (d2 <= HIT_RANGE * HIT_RANGE && p.canSee(target)) {
                     setPhase(ATTACK);
@@ -371,4 +388,4 @@ public class QComboClient implements ClientModInitializer {
             if (!f.isEmpty()) friends.addAll(Arrays.asList(f.split(",")));
         } catch (Exception ignored) {}
     }
-                                    }
+}
