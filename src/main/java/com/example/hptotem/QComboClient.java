@@ -30,11 +30,12 @@ public class QComboClient implements ClientModInitializer {
     private static boolean enabled = false;
     private static int keyCode = GLFW.GLFW_KEY_R;
     private static final Set<String> friends = new HashSet<>();
-    private static final double HIT_RANGE = 3.0;      // vurus mesafesi
-    private static final double LOCK_RANGE = 50.0;    // hedefi birakma mesafesi
-    private static final float TURN_SPEED = 35f;
-    private static final int FLY_AWAY_TICKS = 12;     // uzaklasma suresi
-    private static final int MAX_PHASE_TICKS = 200;   // takilirsa durdur
+    private static final double HIT_RANGE = 3.0;
+    private static final double LOCK_RANGE = 50.0;
+    private static final float TURN_SPEED = 70f;
+    private static final int FLY_AWAY_TICKS = 10;
+    private static final int REBOOST_TICKS = 25;
+    private static final int MAX_PHASE_TICKS = 200;
 
     // ---- Fazlar ----
     private static final int ATTACK = 0, TURN_AWAY = 1, FW_AWAY = 2,
@@ -47,7 +48,6 @@ public class QComboClient implements ClientModInitializer {
     private static PlayerEntity target;
     private static int phase = ATTACK;
     private static int phaseTicks = 0;
-    private static int wait = 0;
     private static int originalSlot = 0;
 
     private static final Item[] SWORDS = {
@@ -106,7 +106,6 @@ public class QComboClient implements ClientModInitializer {
         if (p == null || mc.world == null || mc.interactionManager == null) return;
         long window = mc.getWindow().getHandle();
 
-        // Tus atama
         if (waitingBind && mc.currentScreen == null) {
             for (int k = GLFW.GLFW_KEY_SPACE; k <= GLFW.GLFW_KEY_LAST; k++) {
                 if (InputUtil.isKeyPressed(window, k)) {
@@ -125,7 +124,6 @@ public class QComboClient implements ClientModInitializer {
             return;
         }
 
-        // Tus: basinca baslat, calisirken basinca durdur
         boolean down = mc.currentScreen == null && InputUtil.isKeyPressed(window, keyCode);
         if (enabled && down && !keyWasDown) {
             if (running) {
@@ -152,17 +150,15 @@ public class QComboClient implements ClientModInitializer {
         for (PlayerEntity o : mc.world.getPlayers()) {
             if (o == p || !o.isAlive() || o.isSpectator()) continue;
             if (friends.contains(o.getName().getString().toLowerCase())) continue;
-            if (inWeb(mc, o)) continue;       // aga takilanlara vurma
-            if (!p.canSee(o)) continue;       // duvar arkasina vurma
+            if (inWeb(mc, o)) continue;
+            if (!p.canSee(o)) continue;
             double d = p.squaredDistanceTo(o);
             if (d < bestDist) { bestDist = d; best = o; }
         }
         if (best == null) return;
         target = best;
         originalSlot = p.getInventory().selectedSlot;
-        phase = ATTACK;
-        phaseTicks = 0;
-        wait = 0;
+        setPhase(ATTACK);
         running = true;
     }
 
@@ -177,6 +173,24 @@ public class QComboClient implements ClientModInitializer {
         phaseTicks = 0;
     }
 
+    // Fisegi ayni tick'te sec + bas + el salla
+    private static boolean useFirework(MinecraftClient mc, ClientPlayerEntity p) {
+        int slot = findItem(p, Items.FIREWORK_ROCKET);
+        if (slot == -1) return false;
+        p.getInventory().selectedSlot = slot;
+        mc.interactionManager.interactItem(p, Hand.MAIN_HAND);
+        p.swingHand(Hand.MAIN_HAND);
+        return true;
+    }
+
+    // Kilici sec, secildiyse true
+    private static boolean equipSword(ClientPlayerEntity p) {
+        int slot = findSword(p);
+        if (slot == -1) return false;
+        p.getInventory().selectedSlot = slot;
+        return true;
+    }
+
     private static void runCombo(MinecraftClient mc, ClientPlayerEntity p) {
         if (target == null || !target.isAlive() || p.squaredDistanceTo(target) > LOCK_RANGE * LOCK_RANGE) {
             finish(p);
@@ -189,138 +203,11 @@ public class QComboClient implements ClientModInitializer {
         switch (phase) {
             case ATTACK: {
                 turnTo(p, ang[0], ang[1]);
-                if (wait > 0) { wait--; return; }
                 if (inWeb(mc, target)) { finish(p); return; }
-                int slot = findSword(p);
-                if (slot == -1) { finish(p); return; }
-                if (p.getInventory().selectedSlot != slot) {
-                    p.getInventory().selectedSlot = slot;
-                    wait = 1;
+                if (!equipSword(p)) { finish(p); return; }
+                double d2 = p.squaredDistanceTo(target);
+                if (d2 > (HIT_RANGE + 1.0) * (HIT_RANGE + 1.0)) {
+                    setPhase(APPROACH);   // uzaklasti, tekrar yaklas
                     return;
                 }
-                boolean ok = p.squaredDistanceTo(target) <= HIT_RANGE * HIT_RANGE
-                        && p.canSee(target)
-                        && isAligned(p, ang[0], ang[1])
-                        && p.getAttackCooldownProgress(0.5f) >= 0.95f;
-                if (ok) {
-                    mc.interactionManager.attackEntity(p, target);
-                    p.swingHand(Hand.MAIN_HAND);
-                    setPhase(TURN_AWAY);
-                }
-                break;
-            }
-            case TURN_AWAY: {
-                float yaw = ang[0] + 180f;
-                turnTo(p, yaw, -10f);
-                if (isAligned(p, yaw, -10f)) setPhase(FW_AWAY);
-                break;
-            }
-            case FW_AWAY: {
-                turnTo(p, ang[0] + 180f, -10f);
-                if (wait > 0) { wait--; return; }
-                int slot = findItem(p, Items.FIREWORK_ROCKET);
-                if (slot == -1) { finish(p); return; }
-                if (p.getInventory().selectedSlot != slot) {
-                    p.getInventory().selectedSlot = slot;
-                    wait = 1;
-                    return;
-                }
-                mc.interactionManager.interactItem(p, Hand.MAIN_HAND);
-                setPhase(FLY_AWAY);
-                break;
-            }
-            case FLY_AWAY: {
-                turnTo(p, ang[0] + 180f, -10f);
-                if (phaseTicks >= FLY_AWAY_TICKS) setPhase(TURN_BACK);
-                break;
-            }
-            case TURN_BACK: {
-                turnTo(p, ang[0], ang[1]);
-                if (isAligned(p, ang[0], ang[1])) setPhase(FW_BACK);
-                break;
-            }
-            case FW_BACK: {
-                turnTo(p, ang[0], ang[1]);
-                if (wait > 0) { wait--; return; }
-                int slot = findItem(p, Items.FIREWORK_ROCKET);
-                if (slot == -1) { finish(p); return; }
-                if (p.getInventory().selectedSlot != slot) {
-                    p.getInventory().selectedSlot = slot;
-                    wait = 1;
-                    return;
-                }
-                mc.interactionManager.interactItem(p, Hand.MAIN_HAND);
-                setPhase(APPROACH);
-                break;
-            }
-            case APPROACH: {
-                turnTo(p, ang[0], ang[1]);
-                if (p.squaredDistanceTo(target) <= HIT_RANGE * HIT_RANGE && p.canSee(target)) {
-                    setPhase(ATTACK);
-                }
-                break;
-            }
-        }
-    }
-
-    // [yaw, pitch] hedefe
-    private static float[] anglesTo(ClientPlayerEntity p, PlayerEntity t) {
-        Vec3d eye = p.getEyePos();
-        Vec3d to = t.getBoundingBox().getCenter();
-        double dx = to.x - eye.x, dy = to.y - eye.y, dz = to.z - eye.z;
-        double horiz = Math.sqrt(dx * dx + dz * dz);
-        float yaw = (float) (Math.toDegrees(Math.atan2(dz, dx)) - 90.0);
-        float pitch = (float) -Math.toDegrees(Math.atan2(dy, horiz));
-        return new float[]{yaw, pitch};
-    }
-
-    private static void turnTo(ClientPlayerEntity p, float wantYaw, float wantPitch) {
-        float dYaw = MathHelper.wrapDegrees(wantYaw - p.getYaw());
-        float dPitch = wantPitch - p.getPitch();
-        p.setYaw(p.getYaw() + MathHelper.clamp(dYaw, -TURN_SPEED, TURN_SPEED));
-        p.setPitch(MathHelper.clamp(p.getPitch() + MathHelper.clamp(dPitch, -TURN_SPEED, TURN_SPEED), -90f, 90f));
-    }
-
-    private static boolean isAligned(ClientPlayerEntity p, float wantYaw, float wantPitch) {
-        return Math.abs(MathHelper.wrapDegrees(wantYaw - p.getYaw())) < 6f
-                && Math.abs(wantPitch - p.getPitch()) < 6f;
-    }
-
-    private static int findSword(ClientPlayerEntity p) {
-        for (Item sword : SWORDS) {
-            for (int i = 0; i < 9; i++) {
-                ItemStack s = p.getInventory().getStack(i);
-                if (s.isOf(sword) && (!s.isDamageable() || s.getMaxDamage() - s.getDamage() > 2)) return i;
-            }
-        }
-        return -1;
-    }
-
-    private static int findItem(ClientPlayerEntity p, Item item) {
-        for (int i = 0; i < 9; i++) if (p.getInventory().getStack(i).isOf(item)) return i;
-        return -1;
-    }
-
-    // ---- Config ----
-    private static void save() {
-        try (FileWriter w = new FileWriter(CFG)) {
-            Properties pr = new Properties();
-            pr.setProperty("enabled", String.valueOf(enabled));
-            pr.setProperty("key", String.valueOf(keyCode));
-            pr.setProperty("friends", String.join(",", friends));
-            pr.store(w, "modq");
-        } catch (IOException ignored) {}
-    }
-
-    private static void load() {
-        if (!CFG.exists()) return;
-        try (FileReader r = new FileReader(CFG)) {
-            Properties pr = new Properties();
-            pr.load(r);
-            enabled = Boolean.parseBoolean(pr.getProperty("enabled", "false"));
-            keyCode = Integer.parseInt(pr.getProperty("key", String.valueOf(GLFW.GLFW_KEY_R)));
-            String f = pr.getProperty("friends", "");
-            if (!f.isEmpty()) friends.addAll(Arrays.asList(f.split(",")));
-        } catch (Exception ignored) {}
-    }
-    }
+                boolean ok = d2
