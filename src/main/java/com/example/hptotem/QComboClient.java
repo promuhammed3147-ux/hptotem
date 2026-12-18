@@ -210,4 +210,120 @@ public class QComboClient implements ClientModInitializer {
                     setPhase(APPROACH);   // uzaklasti, tekrar yaklas
                     return;
                 }
-                boolean ok = d2
+                boolean ok = d2 <= HIT_RANGE * HIT_RANGE
+                        && p.canSee(target)
+                        && isAligned(p, ang[0], ang[1])
+                        && p.getAttackCooldownProgress(0.5f) >= 0.95f;
+                if (ok) {
+                    mc.interactionManager.attackEntity(p, target);
+                    p.swingHand(Hand.MAIN_HAND);
+                    setPhase(TURN_AWAY);
+                }
+                break;
+            }
+            case TURN_AWAY: {
+                float yaw = ang[0] + 180f;
+                turnTo(p, yaw, -10f);
+                if (isAligned(p, yaw, -10f) || phaseTicks > 4) setPhase(FW_AWAY);
+                break;
+            }
+            case FW_AWAY: {
+                turnTo(p, ang[0] + 180f, -10f);
+                if (!useFirework(mc, p)) { finish(p); return; }
+                setPhase(FLY_AWAY);
+                break;
+            }
+            case FLY_AWAY: {
+                turnTo(p, ang[0] + 180f, -10f);
+                if (phaseTicks >= FLY_AWAY_TICKS) setPhase(TURN_BACK);
+                break;
+            }
+            case TURN_BACK: {
+                turnTo(p, ang[0], ang[1]);
+                if (isAligned(p, ang[0], ang[1]) || phaseTicks > 4) setPhase(FW_BACK);
+                break;
+            }
+            case FW_BACK: {
+                turnTo(p, ang[0], ang[1]);
+                if (!useFirework(mc, p)) { finish(p); return; }
+                setPhase(APPROACH);
+                break;
+            }
+            case APPROACH: {
+                turnTo(p, ang[0], ang[1]);
+                double d2 = p.squaredDistanceTo(target);
+                // yaklasirken kilici onceden sec ki vurus bekleme suresi dolsun
+                if (d2 < 10 * 10) equipSword(p);
+                if (d2 <= HIT_RANGE * HIT_RANGE && p.canSee(target)) {
+                    setPhase(ATTACK);
+                    return;
+                }
+                // cok uzun surdu ve hala uzaksa tekrar fisek bas
+                if (phaseTicks % REBOOST_TICKS == 0 && d2 > 6 * 6) {
+                    useFirework(mc, p);
+                }
+                break;
+            }
+        }
+    }
+
+    private static float[] anglesTo(ClientPlayerEntity p, PlayerEntity t) {
+        Vec3d eye = p.getEyePos();
+        Vec3d to = t.getBoundingBox().getCenter();
+        double dx = to.x - eye.x, dy = to.y - eye.y, dz = to.z - eye.z;
+        double horiz = Math.sqrt(dx * dx + dz * dz);
+        float yaw = (float) (Math.toDegrees(Math.atan2(dz, dx)) - 90.0);
+        float pitch = (float) -Math.toDegrees(Math.atan2(dy, horiz));
+        return new float[]{yaw, pitch};
+    }
+
+    private static void turnTo(ClientPlayerEntity p, float wantYaw, float wantPitch) {
+        float dYaw = MathHelper.wrapDegrees(wantYaw - p.getYaw());
+        float dPitch = wantPitch - p.getPitch();
+        p.setYaw(p.getYaw() + MathHelper.clamp(dYaw, -TURN_SPEED, TURN_SPEED));
+        p.setPitch(MathHelper.clamp(p.getPitch() + MathHelper.clamp(dPitch, -TURN_SPEED, TURN_SPEED), -90f, 90f));
+    }
+
+    private static boolean isAligned(ClientPlayerEntity p, float wantYaw, float wantPitch) {
+        return Math.abs(MathHelper.wrapDegrees(wantYaw - p.getYaw())) < 8f
+                && Math.abs(wantPitch - p.getPitch()) < 8f;
+    }
+
+    private static int findSword(ClientPlayerEntity p) {
+        for (Item sword : SWORDS) {
+            for (int i = 0; i < 9; i++) {
+                ItemStack s = p.getInventory().getStack(i);
+                if (s.isOf(sword) && (!s.isDamageable() || s.getMaxDamage() - s.getDamage() > 2)) return i;
+            }
+        }
+        return -1;
+    }
+
+    private static int findItem(ClientPlayerEntity p, Item item) {
+        for (int i = 0; i < 9; i++) if (p.getInventory().getStack(i).isOf(item)) return i;
+        return -1;
+    }
+
+    // ---- Config ----
+    private static void save() {
+        try (FileWriter w = new FileWriter(CFG)) {
+            Properties pr = new Properties();
+            pr.setProperty("enabled", String.valueOf(enabled));
+            pr.setProperty("key", String.valueOf(keyCode));
+            pr.setProperty("friends", String.join(",", friends));
+            pr.store(w, "modq");
+        } catch (IOException ignored) {}
+    }
+
+    private static void load() {
+        if (!CFG.exists()) return;
+        try (FileReader r = new FileReader(CFG)) {
+            Properties pr = new Properties();
+            pr.load(r);
+            enabled = Boolean.parseBoolean(pr.getProperty("enabled", "false"));
+            keyCode = Integer.parseInt(pr.getProperty("key", String.valueOf(GLFW.GLFW_KEY_R)));
+            String f = pr.getProperty("friends", "");
+            if (!f.isEmpty()) friends.addAll(Arrays.asList(f.split(",")));
+        } catch (Exception ignored) {}
+    }
+            }
