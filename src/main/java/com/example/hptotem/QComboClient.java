@@ -240,4 +240,4 @@ public class QComboClient implements ClientModInitializer {
             if (!f.isEmpty()) friends.addAll(Arrays.asList(f.split(",")));
         } catch (Exception ignored) {}
     }
-  }
+}
