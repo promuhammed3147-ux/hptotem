@@ -148,6 +148,8 @@ public class AuraUtil {
     private static Method mouseButtonMethod = null;
     private static boolean mouseReflectionTried = false;
     private static boolean clicking = false;
+    private static LivingEntity pendingTarget = null;
+    private static float cdBefore = 0f;
 
     private static boolean isDown(InputUtil.Key key) {
         long h = mc().getWindow().getHandle();
@@ -188,11 +190,31 @@ public class AuraUtil {
     /** sim=true: tık simülasyonu (CPS'te görünür). sim=false: direkt vurur. */
     public static void attack(LivingEntity t, boolean sim) {
         if (sim) {
+            pendingTarget = t;
+            cdBefore = mc().player.getAttackCooldownProgress(0f);
             pressAttack();
         } else {
+            pendingTarget = null;
             mc().interactionManager.attackEntity(mc().player, t);
             mc().player.swingHand(Hand.MAIN_HAND);
         }
+    }
+
+    /**
+     * Tick sonunda çağrılır. Simüle edilen tık vuruşu gerçekten yaptırdı mı kontrol eder:
+     * vuruş olduysa cooldown sıfırlanır. Sıfırlanmadıysa oyun tıkı yutmuştur, direkt vurur.
+     * @return true: tık işlemedi, direkt vuruş yapıldı
+     */
+    public static boolean verifyAttack() {
+        LivingEntity t = pendingTarget;
+        pendingTarget = null;
+        if (t == null || mc().player == null || !t.isAlive()) return false;
+        if (cdBefore > 0.5f && mc().player.getAttackCooldownProgress(0f) > 0.5f) {
+            mc().interactionManager.attackEntity(mc().player, t);
+            mc().player.swingHand(Hand.MAIN_HAND);
+            return true;
+        }
+        return false;
     }
 
     private static void pressAttack() {
