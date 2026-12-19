@@ -11,6 +11,9 @@ import net.minecraft.block.Blocks;
 import net.minecraft.client.MinecraftClient;
 import net.minecraft.client.option.KeyBinding;
 import net.minecraft.client.util.InputUtil;
+import net.minecraft.entity.Entity;
+import net.minecraft.entity.LivingEntity;
+import net.minecraft.entity.decoration.ArmorStandEntity;
 import net.minecraft.entity.effect.StatusEffects;
 import net.minecraft.entity.player.PlayerEntity;
 import net.minecraft.item.AxeItem;
@@ -27,6 +30,7 @@ import org.lwjgl.glfw.GLFW;
 import java.io.IOException;
 import java.io.Reader;
 import java.io.Writer;
+import java.lang.reflect.Method;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Properties;
@@ -36,11 +40,13 @@ import java.util.Random;
  * Aura (Fabric 1.21 / 1.21.1, Yarn mappings).
  *
  * /au                -> aç / kapat
- * /au bind <tus>     -> aç/kapat tuşu ata (ör: r, g, right_shift, mouse4). "none" = sil
+ * /au bind <tus>     -> aç/kapat tuşu (r, g, f4, right_shift, mouse4). "none" = sil. Tuşla açınca sohbete yazmaz.
  * /au fov <1-360>    -> hedef alma görüş açısı
- * /au crit           -> sadece tam critical vur (aç/kapat)
- * /au shield         -> shield breaker (aç/kapat)
- * /au status         -> ayarları göster
+ * /au crit           -> sadece tam critical vur
+ * /au shield         -> shield breaker
+ * /au mob            -> oyuncuların yanında moblara da vur (test için)
+ * /au debug          -> neden vurmadığını sohbete yazar
+ * /au status         -> ayarlar
  */
 public class AuraClient implements ClientModInitializer {
 
@@ -54,15 +60,21 @@ public class AuraClient implements ClientModInitializer {
     private static boolean enabled = false;
     private static boolean fullCrit = false;
     private static boolean shieldBreaker = false;
+    private static boolean targetMobs = false;
     private static int fov = 360;
-    private static String bindName = null; // "r", "mouse4" ...
+    private static String bindName = null;
 
     // ===================== DURUM =====================
-    private static PlayerEntity target = null;
+    private static LivingEntity target = null;
     private static boolean clicking = false;
     private static boolean bindWasDown = false;
+    private static boolean debug = false;
+    private static int dbgTimer = 0;
     private static int prevSlot = -1;
     private static InputUtil.Key bindKey = null;
+
+    private static Method mouseButtonMethod = null;
+    private static boolean mouseReflectionTried = false;
 
     private static final Path CONFIG = FabricLoader.getInstance().getConfigDir().resolve("hptotem-aura.properties");
 
@@ -77,7 +89,7 @@ public class AuraClient implements ClientModInitializer {
         ClientCommandRegistrationCallback.EVENT.register((dispatcher, registryAccess) ->
                 dispatcher.register(ClientCommandManager.literal("au")
                         .executes(ctx -> {
-                            toggle();
+                            toggle(true);
                             return 1;
                         })
                         .then(ClientCommandManager.literal("bind")
@@ -98,7 +110,7 @@ public class AuraClient implements ClientModInitializer {
                                 .executes(ctx -> {
                                     fullCrit = !fullCrit;
                                     saveConfig();
-                                    msg("§eFull crit: " + (fullCrit ? "§aAçık" : "§cKapalı"));
+                                    msg("§eFull crit: " + onOff(fullCrit));
                                     return 1;
                                 }))
                         .then(ClientCommandManager.literal("shield")
@@ -106,37 +118,61 @@ public class AuraClient implements ClientModInitializer {
                                     shieldBreaker = !shieldBreaker;
                                     if (!shieldBreaker) restoreSlot();
                                     saveConfig();
-                                    msg("§eShield breaker: " + (shieldBreaker ? "§aAçık" : "§cKapalı"));
+                                    msg("§eShield breaker: " + onOff(shieldBreaker));
+                                    return 1;
+                                }))
+                        .then(ClientCommandManager.literal("mob")
+                                .executes(ctx -> {
+                                    targetMobs = !targetMobs;
+                                    saveConfig();
+                                    msg("§eMoblara vur: " + onOff(targetMobs));
+                                    return 1;
+                                }))
+                        .then(ClientCommandManager.literal("debug")
+                                .executes(ctx -> {
+                                    debug = !debug;
+                                    msg("§eDebug: " + onOff(debug));
                                     return 1;
                                 }))
                         .then(ClientCommandManager.literal("status")
                                 .executes(ctx -> {
                                     msg("§e--- Aura ---");
-                                    msg("§7Durum: " + (enabled ? "§aAçık" : "§cKapalı"));
+                                    msg("§7Durum: " + onOff(enabled));
                                     msg("§7Bind: §f" + (bindName == null ? "yok" : bindName));
                                     msg("§7FOV: §f" + fov);
-                                    msg("§7Full crit: " + (fullCrit ? "§aAçık" : "§cKapalı"));
-                                    msg("§7Shield breaker: " + (shieldBreaker ? "§aAçık" : "§cKapalı"));
+                                    msg("§7Full crit: " + onOff(fullCrit));
+                                    msg("§7Shield breaker: " + onOff(shieldBreaker));
+                                    msg("§7Moblara vur: " + onOff(targetMobs));
                                     return 1;
                                 }))));
     }
 
     // ===================== KOMUT / AYAR =====================
-    private static void toggle() {
+    private static String onOff(boolean b) {
+        return b ? "§aAçık" : "§cKapalı";
+    }
+
+    /** announce=false -> tuşla açılıp kapanınca sohbete yazmaz. */
+    private static void toggle(boolean announce) {
         enabled = !enabled;
         target = null;
         if (!enabled) restoreSlot();
-        msg(enabled ? "§aAura açıldı" : "§cAura kapandı");
+        if (announce) msg(enabled ? "§aAura açıldı" : "§cAura kapandı");
     }
 
     private static void msg(String s) {
         if (mc != null && mc.player != null) mc.player.sendMessage(Text.literal(s), false);
     }
 
+    private static void dbg(String s) {
+        if (!debug) return;
+        if (++dbgTimer % 20 == 0) msg("§8[au] §7" + s);
+    }
+
     private static InputUtil.Key resolveKey(String name) {
         String n = name.toLowerCase().replace('_', '.');
         String translation = n.startsWith("mouse") ? "key.mouse." + n.substring(5) : "key.keyboard." + n;
-        return InputUtil.fromTranslationKey(translation); // bilinmeyen tuşta IllegalArgumentException
+        return InputUtil.fromTranslationKey(translation);
     }
 
     private static void setBind(String name) {
@@ -150,7 +186,7 @@ public class AuraClient implements ClientModInitializer {
         try {
             bindKey = resolveKey(name);
             bindName = name.toLowerCase();
-            bindWasDown = true; // atama anında tetiklenmesin
+            bindWasDown = true;
             saveConfig();
             msg("§eBind: §f" + bindName);
         } catch (IllegalArgumentException e) {
@@ -166,6 +202,7 @@ public class AuraClient implements ClientModInitializer {
             fov = Integer.parseInt(p.getProperty("fov", "360"));
             fullCrit = Boolean.parseBoolean(p.getProperty("crit", "false"));
             shieldBreaker = Boolean.parseBoolean(p.getProperty("shield", "false"));
+            targetMobs = Boolean.parseBoolean(p.getProperty("mob", "false"));
             String b = p.getProperty("bind", "");
             if (!b.isEmpty()) {
                 bindKey = resolveKey(b);
@@ -182,11 +219,24 @@ public class AuraClient implements ClientModInitializer {
             p.setProperty("fov", String.valueOf(fov));
             p.setProperty("crit", String.valueOf(fullCrit));
             p.setProperty("shield", String.valueOf(shieldBreaker));
+            p.setProperty("mob", String.valueOf(targetMobs));
             p.setProperty("bind", bindName == null ? "" : bindName);
             p.store(w, "aura");
         } catch (IOException e) {
             e.printStackTrace();
         }
+    }
+
+    // ===================== OYUN DURUMU =====================
+    /** Envanter / ESC / sohbet / herhangi bir ekran açıkken veya pencere odakta değilken false. */
+    private static boolean canAct() {
+        return mc.player != null
+                && mc.world != null
+                && mc.interactionManager != null
+                && mc.currentScreen == null
+                && !mc.isPaused()
+                && mc.isWindowFocused()
+                && mc.mouse.isCursorLocked();
     }
 
     // ===================== TUŞ OKUMA (kontrol menüsünde görünmez) =====================
@@ -199,85 +249,136 @@ public class AuraClient implements ClientModInitializer {
     }
 
     private static void pollBind() {
-        if (bindKey == null || mc.currentScreen != null) {
-            bindWasDown = false;
+        if (bindKey == null || !canAct()) {
+            // ekran açıkken tuşa basılıysa, ekran kapanınca yanlışlıkla tetiklenmesin
+            bindWasDown = bindKey != null && isDown(bindKey);
             return;
         }
         boolean down = isDown(bindKey);
-        if (down && !bindWasDown) toggle();
+        if (down && !bindWasDown) toggle(false); // sessiz
         bindWasDown = down;
     }
 
+    // ===================== TIK SİMÜLASYONU (CPS'te görünür) =====================
+    private static InputUtil.Key attackBoundKey() {
+        return InputUtil.fromTranslationKey(mc.options.attackKey.getBoundKeyTranslationKey());
+    }
+
+    /** Mouse.onMouseButton'u çağırır: gerçek tık gibi işlenir, CPS sayaçları görür. */
+    private static boolean fireMouse(int button, int action) {
+        if (!mouseReflectionTried) {
+            mouseReflectionTried = true;
+            try {
+                var resolver = FabricLoader.getInstance().getMappingResolver();
+                String cls = resolver.mapClassName("intermediary", "net.minecraft.class_312");
+                String mth = resolver.mapMethodName("intermediary", "net.minecraft.class_312", "method_1601", "(JIII)V");
+                mouseButtonMethod = Class.forName(cls).getDeclaredMethod(mth, long.class, int.class, int.class, int.class);
+                mouseButtonMethod.setAccessible(true);
+            } catch (Throwable t) {
+                mouseButtonMethod = null;
+            }
+        }
+        if (mouseButtonMethod == null) return false;
+        try {
+            mouseButtonMethod.invoke(mc.mouse, mc.getWindow().getHandle(), button, action, 0);
+            return true;
+        } catch (Throwable t) {
+            mouseButtonMethod = null;
+            return false;
+        }
+    }
+
+    private static void pressAttack() {
+        InputUtil.Key k = attackBoundKey();
+        boolean ok = k.getCategory() == InputUtil.Type.MOUSE && fireMouse(k.getCode(), GLFW.GLFW_PRESS);
+        if (!ok) {
+            KeyBinding.onKeyPressed(k);
+            mc.options.attackKey.setPressed(true);
+        }
+        clicking = true;
+    }
+
+    private static void releaseAttack() {
+        InputUtil.Key k = attackBoundKey();
+        boolean physical = isDown(k);
+        boolean ok = k.getCategory() == InputUtil.Type.MOUSE && !physical && fireMouse(k.getCode(), GLFW.GLFW_RELEASE);
+        if (!ok) mc.options.attackKey.setPressed(physical);
+        clicking = false;
+    }
+
     // ===================== TICK: BAŞLANGIÇ (tıklama) =====================
-    /** Crosshair bu noktada güncel: gerçekten bakılan yere vuruyoruz. */
+    /** Bu noktada crosshair güncel: gerçekten bakılan yere vuruyoruz. */
     private static void onStartTick() {
         if (mc.player == null || mc.world == null) return;
         pollBind();
 
-        if (!enabled || mc.interactionManager == null || mc.currentScreen != null) return;
-        if (mc.player.isUsingItem()) return;
+        if (!enabled) return;
+        if (!canAct()) return;
+        if (mc.player.isUsingItem()) { dbg("item kullanılıyor"); return; }
 
-        PlayerEntity t = target;
-        if (t == null || !t.isAlive()) return;
+        LivingEntity t = target;
+        if (t == null || !t.isAlive()) { dbg("hedef yok"); return; }
 
-        // Sadece tam olarak crosshair'in üstündeki hedefe vur
-        if (!(mc.crosshairTarget instanceof EntityHitResult ehr) || ehr.getEntity() != t) return;
+        if (!(mc.crosshairTarget instanceof EntityHitResult ehr) || ehr.getEntity() != t) {
+            dbg("crosshair hedefte değil");
+            return;
+        }
 
         Vec3d eye = mc.player.getEyePos();
         Vec3d hitPos = ehr.getPos();
-        if (eye.distanceTo(hitPos) > REACH) return;
-        if (isWebAt(hitPos)) return;               // vurulan nokta ağın içindeyse vurma
-        if (isBlockedByWall(eye, hitPos)) return;  // duvar arkası
+        if (eye.distanceTo(hitPos) > REACH) { dbg("mesafe fazla"); return; }
+        if (isWebAt(hitPos)) { dbg("vuruş noktası ağda"); return; }
+        if (isBlockedByWall(eye, hitPos)) { dbg("duvar arkası"); return; }
 
-        // Shield breaker: hedef blokluyorsa baltaya geçmeyi bekle
         if (shieldBreaker && t.isBlocking() && findAxeSlot() != -1
                 && !(mc.player.getMainHandStack().getItem() instanceof AxeItem)) {
+            dbg("baltaya geçiş bekleniyor");
             return;
         }
 
         float need = fullCrit ? 0.95f : 0.92f;
-        if (mc.player.getAttackCooldownProgress(0.5f) < need) return;
-        if (fullCrit && !canCrit()) return;
+        if (mc.player.getAttackCooldownProgress(0.5f) < need) { dbg("cooldown"); return; }
+        if (fullCrit && !canCrit()) { dbg("crit şartı yok (düşerken vurur, sprint kapalı olmalı)"); return; }
 
-        // Gerçek sol tık gibi simüle et (CPS sayaçlarında görünür)
-        InputUtil.Key attackKey = attackBoundKey();
-        KeyBinding.onKeyPressed(attackKey);
-        mc.options.attackKey.setPressed(true);
-        clicking = true;
+        pressAttack();
+        dbg("VURULDU");
     }
 
     // ===================== TICK: SON (hedef + rotasyon) =====================
     private static void onEndTick() {
         if (mc.player == null || mc.world == null) return;
 
-        if (clicking) {
-            mc.options.attackKey.setPressed(isDown(attackBoundKey()));
-            clicking = false;
-        }
+        if (clicking) releaseAttack();
 
-        if (!enabled || mc.currentScreen != null) {
+        if (!enabled) {
             target = null;
-            if (!enabled) restoreSlot();
+            restoreSlot();
+            return;
+        }
+        if (!canAct()) {
+            target = null;
             return;
         }
 
-        PlayerEntity best = null;
+        LivingEntity best = null;
         Vec3d bestPoint = null;
         double bestDist = Double.MAX_VALUE;
 
-        for (PlayerEntity p : mc.world.getPlayers()) {
-            if (p == mc.player || !p.isAlive() || p.isSpectator()) continue;
-            if (mc.player.squaredDistanceTo(p) > SCAN_RANGE_SQ) continue;
-            if (isFullyInsideWeb(p.getBoundingBox())) continue; // ağın TAM içinde
+        for (Entity e : mc.world.getEntities()) {
+            if (!(e instanceof LivingEntity le) || e == mc.player || e instanceof ArmorStandEntity) continue;
+            if (!targetMobs && !(e instanceof PlayerEntity)) continue;
+            if (!le.isAlive() || le.isSpectator()) continue;
+            if (mc.player.squaredDistanceTo(le) > SCAN_RANGE_SQ) continue;
+            if (isFullyInsideWeb(le.getBoundingBox())) continue; // ağın TAM içinde
 
-            Vec3d point = findAimPoint(p);
-            if (point == null) continue;                        // duvar / menzil / ağ
-            if (angleTo(point) > fov / 2.0) continue;           // FOV dışı
+            Vec3d point = findAimPoint(le);
+            if (point == null) continue;                          // duvar / menzil / ağ
+            if (angleTo(point) > fov / 2.0) continue;             // FOV dışı
 
             double d = mc.player.getEyePos().distanceTo(point);
             if (d < bestDist) {
                 bestDist = d;
-                best = p;
+                best = le;
                 bestPoint = point;
             }
         }
@@ -293,7 +394,7 @@ public class AuraClient implements ClientModInitializer {
     }
 
     // ===================== SHIELD BREAKER =====================
-    private static void handleShield(PlayerEntity t) {
+    private static void handleShield(LivingEntity t) {
         if (!shieldBreaker) {
             restoreSlot();
             return;
@@ -306,7 +407,7 @@ public class AuraClient implements ClientModInitializer {
                 mc.player.getInventory().selectedSlot = axe;
             }
         } else {
-            restoreSlot(); // kalkan düştü, eski silaha dön
+            restoreSlot();
         }
     }
 
@@ -336,10 +437,6 @@ public class AuraClient implements ClientModInitializer {
                 && !p.isSprinting();
     }
 
-    private static InputUtil.Key attackBoundKey() {
-        return InputUtil.fromTranslationKey(mc.options.attackKey.getBoundKeyTranslationKey());
-    }
-
     // ===================== HEDEF NOKTASI =====================
     private static double angleTo(Vec3d point) {
         Vec3d dir = point.subtract(mc.player.getEyePos()).normalize();
@@ -348,7 +445,7 @@ public class AuraClient implements ClientModInitializer {
     }
 
     /** Hitbox üzerinde menzilde, duvarsız, ağ dışında kalan ve bakışa en yakın noktayı seçer. */
-    private static Vec3d findAimPoint(PlayerEntity t) {
+    private static Vec3d findAimPoint(LivingEntity t) {
         Box b = t.getBoundingBox().contract(0.05);
         Vec3d eye = mc.player.getEyePos();
         float curYaw = MathHelper.wrapDegrees(mc.player.getYaw());
@@ -392,61 +489,4 @@ public class AuraClient implements ClientModInitializer {
     }
 
     private static boolean isWebAt(Vec3d p) {
-        return mc.world.getBlockState(BlockPos.ofFloored(p)).isOf(Blocks.COBWEB);
-    }
-
-    /** Hitbox'ın kesiştiği TÜM bloklar ağ ise tam içeride sayılır. Bir parça bile dışarıdaysa false. */
-    private static boolean isFullyInsideWeb(Box box) {
-        double e = 1.0E-4;
-        int x0 = MathHelper.floor(box.minX + e), x1 = MathHelper.floor(box.maxX - e);
-        int y0 = MathHelper.floor(box.minY + e), y1 = MathHelper.floor(box.maxY - e);
-        int z0 = MathHelper.floor(box.minZ + e), z1 = MathHelper.floor(box.maxZ - e);
-
-        boolean anyWeb = false;
-        for (int x = x0; x <= x1; x++) {
-            for (int y = y0; y <= y1; y++) {
-                for (int z = z0; z <= z1; z++) {
-                    if (mc.world.getBlockState(new BlockPos(x, y, z)).isOf(Blocks.COBWEB)) {
-                        anyWeb = true;
-                    } else {
-                        return false;
-                    }
-                }
-            }
-        }
-        return anyWeb;
-    }
-
-    // ===================== ROTASYON =====================
-    private static float[] calcRotation(Vec3d from, Vec3d to) {
-        double dx = to.x - from.x, dy = to.y - from.y, dz = to.z - from.z;
-        double h = Math.sqrt(dx * dx + dz * dz);
-        float yaw = (float) (Math.toDegrees(Math.atan2(dz, dx)) - 90.0);
-        float pitch = (float) -Math.toDegrees(Math.atan2(dy, h));
-        return new float[]{MathHelper.wrapDegrees(yaw), MathHelper.clamp(pitch, -90f, 90f)};
-    }
-
-    private static void rotateTowards(Vec3d point) {
-        float curYaw = MathHelper.wrapDegrees(mc.player.getYaw());
-        float curPitch = mc.player.getPitch();
-
-        float[] target = calcRotation(mc.player.getEyePos(), point);
-        float tDy = MathHelper.wrapDegrees(target[0] - curYaw);
-        float tDp = target[1] - curPitch;
-
-        float speed = 0.30f + RNG.nextFloat() * 0.20f;
-        float dy = MathHelper.clamp(tDy * speed, -45f, 45f);
-        float dp = MathHelper.clamp(tDp * speed, -30f, 30f);
-
-        // Mouse hassasiyeti adımına (GCD) yuvarla
-        double sens = mc.options.getMouseSensitivity().getValue() * 0.6 + 0.2;
-        float gcd = (float) (sens * sens * sens * 8.0 * 0.15);
-        if (gcd > 0) {
-            dy = Math.round(dy / gcd) * gcd;
-            dp = Math.round(dp / gcd) * gcd;
-        }
-
-        mc.player.setYaw(mc.player.getYaw() + dy);
-        mc.player.setPitch(MathHelper.clamp(curPitch + dp, -90f, 90f));
-    }
-}
+ 
