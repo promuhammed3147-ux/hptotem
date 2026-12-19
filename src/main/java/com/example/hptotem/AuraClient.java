@@ -334,6 +334,7 @@ public class AuraClient implements ClientModInitializer {
         if (mc.player == null || mc.world == null) return;
 
         AuraUtil.releaseIfClicking();
+        if (AuraUtil.verifyAttack() && debug) msg("§8[au] §eSim tık işlenmedi, direkt vuruldu");
 
         if (!enabled) {
             target = null;
