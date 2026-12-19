@@ -8,7 +8,6 @@ import net.fabricmc.fabric.api.client.command.v2.ClientCommandRegistrationCallba
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
 import net.fabricmc.loader.api.FabricLoader;
 import net.minecraft.client.MinecraftClient;
-import net.minecraft.client.option.KeyBinding;
 import net.minecraft.client.util.InputUtil;
 import net.minecraft.entity.Entity;
 import net.minecraft.entity.LivingEntity;
@@ -17,6 +16,7 @@ import net.minecraft.entity.effect.StatusEffects;
 import net.minecraft.entity.player.PlayerEntity;
 import net.minecraft.item.AxeItem;
 import net.minecraft.text.Text;
+import net.minecraft.util.UseAction;
 import net.minecraft.util.hit.EntityHitResult;
 import net.minecraft.util.math.Vec3d;
 import org.lwjgl.glfw.GLFW;
@@ -24,10 +24,10 @@ import org.lwjgl.glfw.GLFW;
 import java.io.IOException;
 import java.io.Reader;
 import java.io.Writer;
-import java.lang.reflect.Method;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Properties;
+import java.util.Random;
 
 /**
  * Aura (Fabric 1.21 / 1.21.1, Yarn mappings). Yardımcılar AuraUtil.java içinde.
@@ -38,6 +38,8 @@ import java.util.Properties;
  * /au crit           -> sadece tam critical vur
  * /au shield         -> shield breaker
  * /au mob            -> oyuncuların yanında moblara da vur (test için)
+ * /au cps <0-20>     -> saniyedeki tık sayısı (0 = cooldown dolunca vur, 1.9+ gibi)
+ * /au sim            -> tık simülasyonu aç/kapat (açıkken CPS'te görünür, kapalıyken direkt vurur)
  * /au debug          -> neden vurmadığını sohbete yazar
  * /au status         -> ayarlar
  */
@@ -53,20 +55,20 @@ public class AuraClient implements ClientModInitializer {
     private static boolean fullCrit = false;
     private static boolean shieldBreaker = false;
     private static boolean targetMobs = false;
+    private static boolean simClick = true;   // true: gerçek tık simülasyonu (CPS'te görünür)
+    private static int cps = 0;               // 0: cooldown'a göre vur, 1-20: saniyedeki tık sayısı
     private static int fov = 360;
     private static String bindName = null;
 
     // ===================== DURUM =====================
     private static LivingEntity target = null;
-    private static boolean clicking = false;
+    private static final Random RNG = new Random();
+    private static float clickBudget = 0f;
     private static boolean bindWasDown = false;
     private static boolean debug = false;
     private static int dbgTimer = 0;
     private static int prevSlot = -1;
     private static InputUtil.Key bindKey = null;
-
-    private static Method mouseButtonMethod = null;
-    private static boolean mouseReflectionTried = false;
 
     private static final Path CONFIG = FabricLoader.getInstance().getConfigDir().resolve("hptotem-aura.properties");
 
@@ -120,6 +122,22 @@ public class AuraClient implements ClientModInitializer {
                                     msg("§eMoblara vur: " + onOff(targetMobs));
                                     return 1;
                                 }))
+                        .then(ClientCommandManager.literal("cps")
+                                .then(ClientCommandManager.argument("sayi", IntegerArgumentType.integer(0, 20))
+                                        .executes(ctx -> {
+                                            cps = IntegerArgumentType.getInteger(ctx, "sayi");
+                                            clickBudget = 0f;
+                                            saveConfig();
+                                            msg(cps == 0 ? "§eCPS: §fcooldown'a göre" : "§eCPS: §f" + cps);
+                                            return 1;
+                                        })))
+                        .then(ClientCommandManager.literal("sim")
+                                .executes(ctx -> {
+                                    simClick = !simClick;
+                                    saveConfig();
+                                    msg("§eSim click (CPS'te görünür): " + onOff(simClick));
+                                    return 1;
+                                }))
                         .then(ClientCommandManager.literal("debug")
                                 .executes(ctx -> {
                                     debug = !debug;
@@ -135,6 +153,8 @@ public class AuraClient implements ClientModInitializer {
                                     msg("§7Full crit: " + onOff(fullCrit));
                                     msg("§7Shield breaker: " + onOff(shieldBreaker));
                                     msg("§7Moblara vur: " + onOff(targetMobs));
+                                    msg("§7Sim click: " + onOff(simClick));
+                                    msg("§7CPS: §f" + (cps == 0 ? "cooldown'a göre" : String.valueOf(cps)));
                                     return 1;
                                 }))));
     }
@@ -148,6 +168,7 @@ public class AuraClient implements ClientModInitializer {
     private static void toggle(boolean announce) {
         enabled = !enabled;
         target = null;
+        clickBudget = 0f;
         if (!enabled) restoreSlot();
         if (announce) msg(enabled ? "§aAura açıldı" : "§cAura kapandı");
     }
@@ -195,6 +216,8 @@ public class AuraClient implements ClientModInitializer {
             fullCrit = Boolean.parseBoolean(p.getProperty("crit", "false"));
             shieldBreaker = Boolean.parseBoolean(p.getProperty("shield", "false"));
             targetMobs = Boolean.parseBoolean(p.getProperty("mob", "false"));
+            simClick = Boolean.parseBoolean(p.getProperty("sim", "true"));
+            cps = Math.max(0, Math.min(20, Integer.parseInt(p.getProperty("cps", "0"))));
             String b = p.getProperty("bind", "");
             if (!b.isEmpty()) {
                 bindKey = resolveKey(b);
@@ -212,6 +235,8 @@ public class AuraClient implements ClientModInitializer {
             p.setProperty("crit", String.valueOf(fullCrit));
             p.setProperty("shield", String.valueOf(shieldBreaker));
             p.setProperty("mob", String.valueOf(targetMobs));
+            p.setProperty("sim", String.valueOf(simClick));
+            p.setProperty("cps", String.valueOf(cps));
             p.setProperty("bind", bindName == null ? "" : bindName);
             p.store(w, "aura");
         } catch (IOException e) {
@@ -250,53 +275,6 @@ public class AuraClient implements ClientModInitializer {
         bindWasDown = down;
     }
 
-    // ===================== TIK SİMÜLASYONU (CPS'te görünür) =====================
-    private static InputUtil.Key attackBoundKey() {
-        return InputUtil.fromTranslationKey(mc.options.attackKey.getBoundKeyTranslationKey());
-    }
-
-    /** Mouse.onMouseButton'u çağırır: gerçek tık gibi işlenir, CPS sayaçları görür. */
-    private static boolean fireMouse(int button, int action) {
-        if (!mouseReflectionTried) {
-            mouseReflectionTried = true;
-            try {
-                var resolver = FabricLoader.getInstance().getMappingResolver();
-                String cls = resolver.mapClassName("intermediary", "net.minecraft.class_312");
-                String mth = resolver.mapMethodName("intermediary", "net.minecraft.class_312", "method_1601", "(JIII)V");
-                mouseButtonMethod = Class.forName(cls).getDeclaredMethod(mth, long.class, int.class, int.class, int.class);
-                mouseButtonMethod.setAccessible(true);
-            } catch (Throwable t) {
-                mouseButtonMethod = null;
-            }
-        }
-        if (mouseButtonMethod == null) return false;
-        try {
-            mouseButtonMethod.invoke(mc.mouse, mc.getWindow().getHandle(), button, action, 0);
-            return true;
-        } catch (Throwable t) {
-            mouseButtonMethod = null;
-            return false;
-        }
-    }
-
-    private static void pressAttack() {
-        InputUtil.Key k = attackBoundKey();
-        boolean ok = k.getCategory() == InputUtil.Type.MOUSE && fireMouse(k.getCode(), GLFW.GLFW_PRESS);
-        if (!ok) {
-            KeyBinding.onKeyPressed(k);
-            mc.options.attackKey.setPressed(true);
-        }
-        clicking = true;
-    }
-
-    private static void releaseAttack() {
-        InputUtil.Key k = attackBoundKey();
-        boolean physical = isDown(k);
-        boolean ok = k.getCategory() == InputUtil.Type.MOUSE && !physical && fireMouse(k.getCode(), GLFW.GLFW_RELEASE);
-        if (!ok) mc.options.attackKey.setPressed(physical);
-        clicking = false;
-    }
-
     // ===================== TICK: BAŞLANGIÇ (tıklama) =====================
     /** Bu noktada crosshair güncel: gerçekten bakılan yere vuruyoruz. */
     private static void onStartTick() {
@@ -305,10 +283,18 @@ public class AuraClient implements ClientModInitializer {
 
         if (!enabled) return;
         if (!canAct()) return;
-        if (mc.player.isUsingItem()) { dbg("item kullanılıyor"); return; }
-
         LivingEntity t = target;
         if (t == null || !t.isAlive()) { dbg("hedef yok"); return; }
+
+        if (mc.player.isUsingItem()) {
+            // Kılıç/kalkanla blok yapıyorsa (sağ tık basılı) bırak ve vur. Yemek, ok çekme vb. bozulmasın.
+            if (mc.player.getActiveItem().getUseAction() == UseAction.BLOCK) {
+                mc.interactionManager.stopUsingItem(mc.player);
+            } else {
+                dbg("item kullanılıyor: " + mc.player.getActiveItem().getUseAction());
+                return;
+            }
+        }
 
         if (!(mc.crosshairTarget instanceof EntityHitResult ehr) || ehr.getEntity() != t) {
             dbg("crosshair hedefte değil");
@@ -327,19 +313,27 @@ public class AuraClient implements ClientModInitializer {
             return;
         }
 
-        float need = fullCrit ? 0.95f : 0.92f;
-        if (mc.player.getAttackCooldownProgress(0.5f) < need) { dbg("cooldown"); return; }
         if (fullCrit && !canCrit()) { dbg("crit şartı yok (düşerken vurur, sprint kapalı olmalı)"); return; }
 
-        pressAttack();
-        dbg("VURULDU");
+        if (cps > 0) {
+            // CPS modu: cooldown'a bakmadan, saniyede ortalama cps kadar (hafif rastgele) tıkla
+            clickBudget = Math.min(clickBudget + cps / 20f * (0.85f + RNG.nextFloat() * 0.30f), 1.5f);
+            if (clickBudget < 1f) return;
+            clickBudget -= 1f;
+        } else {
+            float need = fullCrit ? 0.95f : 0.92f;
+            if (mc.player.getAttackCooldownProgress(0.5f) < need) { dbg("cooldown"); return; }
+        }
+
+        AuraUtil.attack(t, simClick);
+        if (debug) msg("§8[au] §aVURULDU §7(" + (simClick ? "sim click" : "direkt") + ")");
     }
 
     // ===================== TICK: SON (hedef + rotasyon) =====================
     private static void onEndTick() {
         if (mc.player == null || mc.world == null) return;
 
-        if (clicking) releaseAttack();
+        AuraUtil.releaseIfClicking();
 
         if (!enabled) {
             target = null;
@@ -428,4 +422,3 @@ public class AuraClient implements ClientModInitializer {
                 && !p.isSprinting();
     }
 }
-
