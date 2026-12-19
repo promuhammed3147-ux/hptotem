@@ -7,7 +7,6 @@ import net.fabricmc.fabric.api.client.command.v2.ClientCommandManager;
 import net.fabricmc.fabric.api.client.command.v2.ClientCommandRegistrationCallback;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
 import net.fabricmc.loader.api.FabricLoader;
-import net.minecraft.block.Blocks;
 import net.minecraft.client.MinecraftClient;
 import net.minecraft.client.option.KeyBinding;
 import net.minecraft.client.util.InputUtil;
@@ -19,12 +18,7 @@ import net.minecraft.entity.player.PlayerEntity;
 import net.minecraft.item.AxeItem;
 import net.minecraft.text.Text;
 import net.minecraft.util.hit.EntityHitResult;
-import net.minecraft.util.hit.HitResult;
-import net.minecraft.util.math.BlockPos;
-import net.minecraft.util.math.Box;
-import net.minecraft.util.math.MathHelper;
 import net.minecraft.util.math.Vec3d;
-import net.minecraft.world.RaycastContext;
 import org.lwjgl.glfw.GLFW;
 
 import java.io.IOException;
@@ -34,10 +28,9 @@ import java.lang.reflect.Method;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Properties;
-import java.util.Random;
 
 /**
- * Aura (Fabric 1.21 / 1.21.1, Yarn mappings).
+ * Aura (Fabric 1.21 / 1.21.1, Yarn mappings). Yardımcılar AuraUtil.java içinde.
  *
  * /au                -> aç / kapat
  * /au bind <tus>     -> aç/kapat tuşu (r, g, f4, right_shift, mouse4). "none" = sil. Tuşla açınca sohbete yazmaz.
@@ -51,7 +44,6 @@ import java.util.Random;
 public class AuraClient implements ClientModInitializer {
 
     private static MinecraftClient mc;
-    private static final Random RNG = new Random();
 
     // ===================== AYARLAR =====================
     private static final double REACH = 3.0;
@@ -250,7 +242,6 @@ public class AuraClient implements ClientModInitializer {
 
     private static void pollBind() {
         if (bindKey == null || !canAct()) {
-            // ekran açıkken tuşa basılıysa, ekran kapanınca yanlışlıkla tetiklenmesin
             bindWasDown = bindKey != null && isDown(bindKey);
             return;
         }
@@ -327,8 +318,8 @@ public class AuraClient implements ClientModInitializer {
         Vec3d eye = mc.player.getEyePos();
         Vec3d hitPos = ehr.getPos();
         if (eye.distanceTo(hitPos) > REACH) { dbg("mesafe fazla"); return; }
-        if (isWebAt(hitPos)) { dbg("vuruş noktası ağda"); return; }
-        if (isBlockedByWall(eye, hitPos)) { dbg("duvar arkası"); return; }
+        if (AuraUtil.isWebAt(hitPos)) { dbg("vuruş noktası ağda"); return; }
+        if (AuraUtil.isBlockedByWall(eye, hitPos)) { dbg("duvar arkası"); return; }
 
         if (shieldBreaker && t.isBlocking() && findAxeSlot() != -1
                 && !(mc.player.getMainHandStack().getItem() instanceof AxeItem)) {
@@ -369,11 +360,11 @@ public class AuraClient implements ClientModInitializer {
             if (!targetMobs && !(e instanceof PlayerEntity)) continue;
             if (!le.isAlive() || le.isSpectator()) continue;
             if (mc.player.squaredDistanceTo(le) > SCAN_RANGE_SQ) continue;
-            if (isFullyInsideWeb(le.getBoundingBox())) continue; // ağın TAM içinde
+            if (AuraUtil.isFullyInsideWeb(le.getBoundingBox())) continue; // ağın TAM içinde
 
-            Vec3d point = findAimPoint(le);
+            Vec3d point = AuraUtil.findAimPoint(le, REACH);
             if (point == null) continue;                          // duvar / menzil / ağ
-            if (angleTo(point) > fov / 2.0) continue;             // FOV dışı
+            if (AuraUtil.angleTo(point) > fov / 2.0) continue;    // FOV dışı
 
             double d = mc.player.getEyePos().distanceTo(point);
             if (d < bestDist) {
@@ -390,7 +381,7 @@ public class AuraClient implements ClientModInitializer {
         }
 
         handleShield(best);
-        rotateTowards(bestPoint);
+        AuraUtil.rotateTowards(bestPoint);
     }
 
     // ===================== SHIELD BREAKER =====================
@@ -436,57 +427,4 @@ public class AuraClient implements ClientModInitializer {
                 && !p.hasVehicle()
                 && !p.isSprinting();
     }
-
-    // ===================== HEDEF NOKTASI =====================
-    private static double angleTo(Vec3d point) {
-        Vec3d dir = point.subtract(mc.player.getEyePos()).normalize();
-        double dot = MathHelper.clamp(mc.player.getRotationVec(1.0f).dotProduct(dir), -1.0, 1.0);
-        return Math.toDegrees(Math.acos(dot));
-    }
-
-    /** Hitbox üzerinde menzilde, duvarsız, ağ dışında kalan ve bakışa en yakın noktayı seçer. */
-    private static Vec3d findAimPoint(LivingEntity t) {
-        Box b = t.getBoundingBox().contract(0.05);
-        Vec3d eye = mc.player.getEyePos();
-        float curYaw = MathHelper.wrapDegrees(mc.player.getYaw());
-        float curPitch = mc.player.getPitch();
-
-        double[] xs = {b.minX, (b.minX + b.maxX) / 2, b.maxX};
-        double[] zs = {b.minZ, (b.minZ + b.maxZ) / 2, b.maxZ};
-
-        Vec3d best = null;
-        double bestScore = Double.MAX_VALUE;
-
-        for (int yi = 0; yi <= 4; yi++) {
-            double y = b.minY + (b.maxY - b.minY) * (yi / 4.0);
-            for (double x : xs) {
-                for (double z : zs) {
-                    Vec3d p = new Vec3d(x, y, z);
-                    if (eye.distanceTo(p) > REACH - 0.05) continue;
-                    if (isWebAt(p)) continue;
-                    if (isBlockedByWall(eye, p)) continue;
-
-                    float[] rot = calcRotation(eye, p);
-                    float dy = MathHelper.wrapDegrees(rot[0] - curYaw);
-                    float dp = rot[1] - curPitch;
-                    double score = dy * dy + dp * dp;
-                    if (score < bestScore) {
-                        bestScore = score;
-                        best = p;
-                    }
-                }
-            }
-        }
-        return best;
-    }
-
-    // ===================== DUVAR / AĞ =====================
-    /** COLLIDER şekli: ağın çarpışması yok (duvar sayılmaz), katı bloklar sayılır. */
-    private static boolean isBlockedByWall(Vec3d from, Vec3d to) {
-        var res = mc.world.raycast(new RaycastContext(from, to,
-                RaycastContext.ShapeType.COLLIDER, RaycastContext.FluidHandling.NONE, mc.player));
-        return res.getType() == HitResult.Type.BLOCK;
-    }
-
-    private static boolean isWebAt(Vec3d p) {
- 
+}
