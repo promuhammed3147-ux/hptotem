@@ -1,10 +1,5 @@
 package com.example.hptotem;
 
-import net.fabricmc.loader.api.FabricLoader;
-import net.minecraft.client.option.KeyBinding;
-import net.minecraft.client.util.InputUtil;
-import net.minecraft.util.Hand;
-import org.lwjgl.glfw.GLFW;
 import net.minecraft.block.Blocks;
 import net.minecraft.client.MinecraftClient;
 import net.minecraft.entity.LivingEntity;
@@ -15,10 +10,9 @@ import net.minecraft.util.math.MathHelper;
 import net.minecraft.util.math.Vec3d;
 import net.minecraft.world.RaycastContext;
 
-import java.lang.reflect.Method;
 import java.util.Random;
 
-/** Aura yardımcıları: duvar/ağ kontrolü, hedef noktası, rotasyon, tık simülasyonu. */
+/** Aura yardımcıları: duvar/ağ kontrolü, hedef noktası, rotasyon. */
 public class AuraUtil {
 
     private static final Random RNG = new Random();
@@ -140,100 +134,5 @@ public class AuraUtil {
 
         mc.player.setYaw(mc.player.getYaw() + dy);
         mc.player.setPitch(MathHelper.clamp(curPitch + dp, -90f, 90f));
-    }
-
-    // ===================== TIK SİMÜLASYONU (CPS'te görünür) =====================
-
-
-    private static Method mouseButtonMethod = null;
-    private static boolean mouseReflectionTried = false;
-    private static boolean clicking = false;
-    private static LivingEntity pendingTarget = null;
-    private static float cdBefore = 0f;
-
-    private static boolean isDown(InputUtil.Key key) {
-        long h = mc().getWindow().getHandle();
-        if (key.getCategory() == InputUtil.Type.MOUSE) {
-            return GLFW.glfwGetMouseButton(h, key.getCode()) == GLFW.GLFW_PRESS;
-        }
-        return InputUtil.isKeyPressed(h, key.getCode());
-    }
-
-    private static InputUtil.Key attackBoundKey() {
-        return InputUtil.fromTranslationKey(mc().options.attackKey.getBoundKeyTranslationKey());
-    }
-
-    /** Mouse.onMouseButton'u çağırır: gerçek tık gibi işlenir, CPS sayaçları görür. */
-    private static boolean fireMouse(int button, int action) {
-        if (!mouseReflectionTried) {
-            mouseReflectionTried = true;
-            try {
-                var resolver = FabricLoader.getInstance().getMappingResolver();
-                String cls = resolver.mapClassName("intermediary", "net.minecraft.class_312");
-                String mth = resolver.mapMethodName("intermediary", "net.minecraft.class_312", "method_1601", "(JIII)V");
-                mouseButtonMethod = Class.forName(cls).getDeclaredMethod(mth, long.class, int.class, int.class, int.class);
-                mouseButtonMethod.setAccessible(true);
-            } catch (Throwable t) {
-                mouseButtonMethod = null;
-            }
-        }
-        if (mouseButtonMethod == null) return false;
-        try {
-            mouseButtonMethod.invoke(mc().mouse, mc().getWindow().getHandle(), button, action, 0);
-            return true;
-        } catch (Throwable t) {
-            mouseButtonMethod = null;
-            return false;
-        }
-    }
-
-    /** sim=true: tık simülasyonu (CPS'te görünür). sim=false: direkt vurur. */
-    public static void attack(LivingEntity t, boolean sim) {
-        if (sim) {
-            pendingTarget = t;
-            cdBefore = mc().player.getAttackCooldownProgress(0f);
-            pressAttack();
-        } else {
-            pendingTarget = null;
-            mc().interactionManager.attackEntity(mc().player, t);
-            mc().player.swingHand(Hand.MAIN_HAND);
-        }
-    }
-
-    /**
-     * Tick sonunda çağrılır. Simüle edilen tık vuruşu gerçekten yaptırdı mı kontrol eder:
-     * vuruş olduysa cooldown sıfırlanır. Sıfırlanmadıysa oyun tıkı yutmuştur, direkt vurur.
-     * @return true: tık işlemedi, direkt vuruş yapıldı
-     */
-    public static boolean verifyAttack() {
-        LivingEntity t = pendingTarget;
-        pendingTarget = null;
-        if (t == null || mc().player == null || !t.isAlive()) return false;
-        if (cdBefore > 0.5f && mc().player.getAttackCooldownProgress(0f) > 0.5f) {
-            mc().interactionManager.attackEntity(mc().player, t);
-            mc().player.swingHand(Hand.MAIN_HAND);
-            return true;
-        }
-        return false;
-    }
-
-    private static void pressAttack() {
-        InputUtil.Key k = attackBoundKey();
-        boolean ok = k.getCategory() == InputUtil.Type.MOUSE && fireMouse(k.getCode(), GLFW.GLFW_PRESS);
-        if (!ok) {
-            KeyBinding.onKeyPressed(k);
-            mc().options.attackKey.setPressed(true);
-        }
-        clicking = true;
-    }
-
-    /** Tick sonunda çağrılır: basılı tutulan tıkı bırakır. */
-    public static void releaseIfClicking() {
-        if (!clicking) return;
-        InputUtil.Key k = attackBoundKey();
-        boolean physical = isDown(k);
-        boolean ok = k.getCategory() == InputUtil.Type.MOUSE && !physical && fireMouse(k.getCode(), GLFW.GLFW_RELEASE);
-        if (!ok) mc().options.attackKey.setPressed(physical);
-        clicking = false;
     }
 }
