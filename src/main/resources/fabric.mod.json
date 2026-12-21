@@ -13,6 +13,7 @@
       "com.example.hptotem.AimAssistClient",
       "com.example.hptotem.LoCokClient",
       "com.example.hptotem.AuraClient"
+      "com.example.hptotem.HitOptimizerClient"
     ]
   },
   "depends": {
