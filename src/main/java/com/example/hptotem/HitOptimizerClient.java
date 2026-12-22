@@ -8,6 +8,8 @@ import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
 import net.fabricmc.fabric.api.event.player.AttackEntityCallback;
 import net.fabricmc.loader.api.FabricLoader;
 import net.minecraft.client.MinecraftClient;
+import net.minecraft.client.option.KeyBinding;
+import net.minecraft.client.util.InputUtil;
 import net.minecraft.entity.Entity;
 import net.minecraft.entity.LivingEntity;
 import net.minecraft.entity.player.PlayerEntity;
@@ -27,8 +29,8 @@ import java.nio.file.Path;
 import java.util.Properties;
 
 /**
- * Hit Optimizer: bir varliga vururken hotbar'daki kilica otomatik gecer,
- * vurduktan sonra istersen eski slota geri doner.
+ * Hit Optimizer: bir varliga tiklayinca kilica gecer, bekleme bari dolunca
+ * sol tik simule edip vurur, sonra istersen eski slota doner.
  *
  * /kit2                 -> ac/kapat
  * /kit2 sword           -> sadece kilic (acik) / balta da olur (kapali)
@@ -46,6 +48,10 @@ public class HitOptimizerClient implements ClientModInitializer {
     private int originalSlot = -1;
     private int backTimer = 0;
 
+    private boolean waiting = false;
+    private int waited = 0;
+    private Entity target;
+
     @Override
     public void onInitializeClient() {
         configPath = FabricLoader.getInstance().getConfigDir().resolve("kit2.properties");
@@ -57,7 +63,7 @@ public class HitOptimizerClient implements ClientModInitializer {
             try {
                 tick(client);
             } catch (Throwable t) {
-                pendingBack = false;
+                reset();
             }
         });
 
@@ -65,7 +71,7 @@ public class HitOptimizerClient implements ClientModInitializer {
             dispatcher.register(ClientCommandManager.literal("kit2")
                 .executes(ctx -> {
                     enabled = !enabled;
-                    pendingBack = false;
+                    reset();
                     save();
                     ctx.getSource().sendFeedback(Text.literal(
                         "Hit Optimizer: " + (enabled ? "ACIK" : "KAPALI")
@@ -83,7 +89,7 @@ public class HitOptimizerClient implements ClientModInitializer {
                 }))
                 .then(ClientCommandManager.literal("back").executes(ctx -> {
                     switchBack = !switchBack;
-                    pendingBack = false;
+                    reset();
                     save();
                     ctx.getSource().sendFeedback(Text.literal(
                         "Hit Optimizer geri don: " + (switchBack ? "evet" : "hayir")));
@@ -112,12 +118,10 @@ public class HitOptimizerClient implements ClientModInitializer {
         if (!(entity instanceof LivingEntity) || player.isUsingItem()) {
             return ActionResult.PASS;
         }
-
-        // Zaten silah tutuyorsak degistirme, sadece geri donus sayacini yenile
+        if (waiting) {
+            return ActionResult.FAIL; // kilic sarj olurken tiklamalari yut
+        }
         if (isWeapon(player.getMainHandStack())) {
-            if (pendingBack) {
-                backTimer = switchDelay;
-            }
             return ActionResult.PASS;
         }
 
@@ -131,31 +135,53 @@ public class HitOptimizerClient implements ClientModInitializer {
             originalSlot = inv.selectedSlot;
         }
         inv.selectedSlot = best;
-
-        if (switchBack) {
-            pendingBack = true;
-            backTimer = switchDelay;
-        }
-        return ActionResult.PASS;
+        target = entity;
+        waiting = true;
+        waited = 0;
+        pendingBack = true;
+        return ActionResult.FAIL; // eski esyayla vurmayi iptal et
     }
 
     private void tick(MinecraftClient client) {
-        if (client.player == null) {
-            pendingBack = false;
+        if (client.player == null || !pendingBack) {
+            reset();
             return;
         }
-        if (!pendingBack) {
+
+        if (waiting) {
+            waited++;
+            boolean onTarget = client.currentScreen == null
+                && client.crosshairTarget instanceof EntityHitResult h
+                && h.getEntity() == target;
+
+            if (!onTarget || waited > 30) { // hedef kacti, vazgec
+                waiting = false;
+                backTimer = 0;
+            } else if (waited >= 2 && client.player.getAttackCooldownProgress(0.5f) >= 0.9f) {
+                waiting = false;
+                backTimer = Math.max(1, switchDelay);
+                // sol tik simulasyonu
+                KeyBinding.onKeyPressed(InputUtil.fromTranslationKey(
+                    client.options.attackKey.getBoundKeyTranslationKey()));
+            }
             return;
         }
+
         if (backTimer > 0) {
             backTimer--;
             return;
         }
-        if (originalSlot >= 0 && originalSlot <= 8) {
+        if (switchBack && originalSlot >= 0 && originalSlot <= 8) {
             client.player.getInventory().selectedSlot = originalSlot;
         }
+        reset();
+    }
+
+    private void reset() {
         pendingBack = false;
+        waiting = false;
         originalSlot = -1;
+        target = null;
     }
 
     private boolean isWeapon(ItemStack stack) {
@@ -168,7 +194,7 @@ public class HitOptimizerClient implements ClientModInitializer {
         return !requireSword && stack.isIn(ItemTags.AXES);
     }
 
-    // Hotbar'daki en iyi (en dayanikli) kilici bul, yoksa ve izin varsa baltayi
+    // Hotbar'daki en dayanikli kilici bul, yoksa ve izin varsa baltayi
     private int findWeaponSlot(PlayerInventory inv) {
         int best = -1;
         int bestDurability = -1;
