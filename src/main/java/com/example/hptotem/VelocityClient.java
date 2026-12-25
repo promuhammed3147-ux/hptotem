@@ -1,5 +1,6 @@
 package com.example.hptotem;
 
+import com.mojang.brigadier.arguments.StringArgumentType;
 import net.fabricmc.api.ClientModInitializer;
 import net.fabricmc.fabric.api.client.command.v2.ClientCommandManager;
 import net.fabricmc.fabric.api.client.command.v2.ClientCommandRegistrationCallback;
@@ -53,18 +54,54 @@ public class VelocityClient implements ClientModInitializer {
     private static final Path BIND_FILE = FabricLoader.getInstance().getConfigDir().resolve("hptotem_velocity.txt");
     private static int toggleKey = kDefaultKey;
     private static boolean binding, bindArmed;
+    private static int bindTicks;
 
     @Override
     public void onInitializeClient() {
         loadBind();
 
         ClientCommandRegistrationCallback.EVENT.register((dispatcher, access) -> dispatcher.register(
-                ClientCommandManager.literal("want").then(ClientCommandManager.literal("bind").executes(ctx -> {
-                    binding = true;
-                    bindArmed = false;
-                    ctx.getSource().sendFeedback(Text.literal("Velocity: tusa bas (ESC = bind sil)"));
-                    return 1;
-                }))));
+                ClientCommandManager.literal("want")
+                        // /want toggle -> tus olmadan ac/kapat
+                        .then(ClientCommandManager.literal("toggle").executes(ctx -> {
+                            toggle();
+                            return 1;
+                        }))
+                        // /want bind  -> tusa basarak ata (klavye ile)
+                        // /want bind r -> yazarak ata
+                        // /want bind none -> bind sil
+                        .then(ClientCommandManager.literal("bind")
+                                .executes(ctx -> {
+                                    binding = true;
+                                    bindArmed = false;
+                                    bindTicks = 0;
+                                    ctx.getSource().sendFeedback(Text.literal(
+                                            "Velocity: tusa bas (10 sn, ESC = bind sil). Telefonda: /want bind <tus>"));
+                                    return 1;
+                                })
+                                .then(ClientCommandManager.argument("tus", StringArgumentType.word())
+                                        .executes(ctx -> {
+                                            String name = StringArgumentType.getString(ctx, "tus");
+                                            binding = false;
+                                            if (name.equalsIgnoreCase("none")) {
+                                                toggleKey = GLFW.GLFW_KEY_UNKNOWN;
+                                                saveBind();
+                                                ctx.getSource().sendFeedback(Text.literal("Velocity: bind silindi"));
+                                                return 1;
+                                            }
+                                            try {
+                                                InputUtil.Key key = InputUtil.fromTranslationKey(
+                                                        "key.keyboard." + name.toLowerCase());
+                                                toggleKey = key.getCode();
+                                                saveBind();
+                                                ctx.getSource().sendFeedback(Text.literal(
+                                                        "Velocity bind: " + key.getLocalizedText().getString()));
+                                            } catch (IllegalArgumentException e) {
+                                                ctx.getSource().sendFeedback(Text.literal(
+                                                        "Velocity: gecersiz tus. Ornek: r, v, g, f6, space, left.shift"));
+                                            }
+                                            return 1;
+                                        }))))));
 
         ClientTickEvents.END_CLIENT_TICK.register(client -> {
             long window = client.getWindow().getHandle();
@@ -74,18 +111,26 @@ public class VelocityClient implements ClientModInitializer {
             }
             boolean down = client.currentScreen == null && toggleKey != GLFW.GLFW_KEY_UNKNOWN
                     && InputUtil.isKeyPressed(window, toggleKey);
-            if (down && !keyWasDown) {
-                enabled = !enabled;
-                if (enabled) grimTicks = 0;
-                notifyPlayer("Velocity " + (enabled ? "ON" : "OFF"));
-            }
+            if (down && !keyWasDown) toggle();
             keyWasDown = down;
 
             onUpdate();
         });
     }
 
+    private static void toggle() {
+        enabled = !enabled;
+        if (enabled) grimTicks = 0;
+        notifyPlayer("Velocity " + (enabled ? "ON" : "OFF"));
+    }
+
     private static void captureBind(long window) {
+        // 10 saniye icinde tus gelmezse iptal
+        if (++bindTicks > 200) {
+            binding = false;
+            notifyPlayer("Velocity: bind iptal (sure doldu)");
+            return;
+        }
         int pressed = GLFW.GLFW_KEY_UNKNOWN;
         for (int key = GLFW.GLFW_KEY_SPACE; key <= GLFW.GLFW_KEY_LAST; key++) {
             if (InputUtil.isKeyPressed(window, key)) {
@@ -93,6 +138,7 @@ public class VelocityClient implements ClientModInitializer {
                 break;
             }
         }
+        // komuttaki Enter birakilana kadar bekle
         if (!bindArmed) {
             bindArmed = pressed == GLFW.GLFW_KEY_UNKNOWN && mc.currentScreen == null;
             return;
