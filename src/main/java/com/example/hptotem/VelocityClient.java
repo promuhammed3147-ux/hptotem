@@ -1,9 +1,11 @@
 package com.example.hptotem;
 
+import com.mojang.brigadier.CommandDispatcher;
 import com.mojang.brigadier.arguments.StringArgumentType;
 import net.fabricmc.api.ClientModInitializer;
 import net.fabricmc.fabric.api.client.command.v2.ClientCommandManager;
 import net.fabricmc.fabric.api.client.command.v2.ClientCommandRegistrationCallback;
+import net.fabricmc.fabric.api.client.command.v2.FabricClientCommandSource;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
 import net.fabricmc.loader.api.FabricLoader;
 import net.minecraft.client.MinecraftClient;
@@ -60,48 +62,7 @@ public class VelocityClient implements ClientModInitializer {
     public void onInitializeClient() {
         loadBind();
 
-        ClientCommandRegistrationCallback.EVENT.register((dispatcher, access) -> dispatcher.register(
-                ClientCommandManager.literal("want")
-                        // /want toggle -> tus olmadan ac/kapat
-                        .then(ClientCommandManager.literal("toggle").executes(ctx -> {
-                            toggle();
-                            return 1;
-                        }))
-                        // /want bind  -> tusa basarak ata (klavye ile)
-                        // /want bind r -> yazarak ata
-                        // /want bind none -> bind sil
-                        .then(ClientCommandManager.literal("bind")
-                                .executes(ctx -> {
-                                    binding = true;
-                                    bindArmed = false;
-                                    bindTicks = 0;
-                                    ctx.getSource().sendFeedback(Text.literal(
-                                            "Velocity: tusa bas (10 sn, ESC = bind sil). Telefonda: /want bind <tus>"));
-                                    return 1;
-                                })
-                                .then(ClientCommandManager.argument("tus", StringArgumentType.word())
-                                        .executes(ctx -> {
-                                            String name = StringArgumentType.getString(ctx, "tus");
-                                            binding = false;
-                                            if (name.equalsIgnoreCase("none")) {
-                                                toggleKey = GLFW.GLFW_KEY_UNKNOWN;
-                                                saveBind();
-                                                ctx.getSource().sendFeedback(Text.literal("Velocity: bind silindi"));
-                                                return 1;
-                                            }
-                                            try {
-                                                InputUtil.Key key = InputUtil.fromTranslationKey(
-                                                        "key.keyboard." + name.toLowerCase());
-                                                toggleKey = key.getCode();
-                                                saveBind();
-                                                ctx.getSource().sendFeedback(Text.literal(
-                                                        "Velocity bind: " + key.getLocalizedText().getString()));
-                                            } catch (IllegalArgumentException e) {
-                                                ctx.getSource().sendFeedback(Text.literal(
-                                                        "Velocity: gecersiz tus. Ornek: r, v, g, f6, space, left.shift"));
-                                            }
-                                            return 1;
-                                        }))))));
+        ClientCommandRegistrationCallback.EVENT.register((dispatcher, access) -> registerCommands(dispatcher));
 
         ClientTickEvents.END_CLIENT_TICK.register(client -> {
             long window = client.getWindow().getHandle();
@@ -118,6 +79,46 @@ public class VelocityClient implements ClientModInitializer {
         });
     }
 
+    private static void registerCommands(CommandDispatcher<FabricClientCommandSource> dispatcher) {
+        // /want toggle
+        var toggleCmd = ClientCommandManager.literal("toggle").executes(ctx -> {
+            toggle();
+            return 1;
+        });
+
+        // /want bind <tus>
+        var bindArg = ClientCommandManager.argument("tus", StringArgumentType.word()).executes(ctx -> {
+            String name = StringArgumentType.getString(ctx, "tus");
+            binding = false;
+            if (name.equalsIgnoreCase("none")) {
+                toggleKey = GLFW.GLFW_KEY_UNKNOWN;
+                saveBind();
+                ctx.getSource().sendFeedback(Text.literal("Velocity: bind silindi"));
+                return 1;
+            }
+            try {
+                InputUtil.Key key = InputUtil.fromTranslationKey("key.keyboard." + name.toLowerCase());
+                toggleKey = key.getCode();
+                saveBind();
+                ctx.getSource().sendFeedback(Text.literal("Velocity bind: " + key.getLocalizedText().getString()));
+            } catch (IllegalArgumentException e) {
+                ctx.getSource().sendFeedback(Text.literal("Velocity: gecersiz tus. Ornek: r, v, g, f6, space, left.shift"));
+            }
+            return 1;
+        });
+
+        // /want bind  (tusa basarak ata)
+        var bindCmd = ClientCommandManager.literal("bind").executes(ctx -> {
+            binding = true;
+            bindArmed = false;
+            bindTicks = 0;
+            ctx.getSource().sendFeedback(Text.literal("Velocity: tusa bas (10 sn, ESC = bind sil). Telefonda: /want bind <tus>"));
+            return 1;
+        }).then(bindArg);
+
+        dispatcher.register(ClientCommandManager.literal("want").then(toggleCmd).then(bindCmd));
+    }
+
     private static void toggle() {
         enabled = !enabled;
         if (enabled) grimTicks = 0;
@@ -125,7 +126,6 @@ public class VelocityClient implements ClientModInitializer {
     }
 
     private static void captureBind(long window) {
-        // 10 saniye icinde tus gelmezse iptal
         if (++bindTicks > 200) {
             binding = false;
             notifyPlayer("Velocity: bind iptal (sure doldu)");
@@ -138,7 +138,6 @@ public class VelocityClient implements ClientModInitializer {
                 break;
             }
         }
-        // komuttaki Enter birakilana kadar bekle
         if (!bindArmed) {
             bindArmed = pressed == GLFW.GLFW_KEY_UNKNOWN && mc.currentScreen == null;
             return;
