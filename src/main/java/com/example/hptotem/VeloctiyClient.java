@@ -1,8 +1,5 @@
 package com.example.hptotem;
 
-import com.example.hptotem.mixin.velocity.ClientPlayerAccessor;
-import com.example.hptotem.mixin.velocity.ExplosionAccessor;
-import com.example.hptotem.mixin.velocity.VelocityPacketAccessor;
 import net.fabricmc.api.ClientModInitializer;
 import net.fabricmc.fabric.api.client.command.v2.ClientCommandManager;
 import net.fabricmc.fabric.api.client.command.v2.ClientCommandRegistrationCallback;
@@ -69,7 +66,6 @@ public class VelocityClient implements ClientModInitializer {
                     return 1;
                 }))));
 
-        // no KeyBinding registration, so nothing shows up in the controls menu
         ClientTickEvents.END_CLIENT_TICK.register(client -> {
             long window = client.getWindow().getHandle();
             if (binding) {
@@ -84,6 +80,8 @@ public class VelocityClient implements ClientModInitializer {
                 notifyPlayer("Velocity " + (enabled ? "ON" : "OFF"));
             }
             keyWasDown = down;
+
+            onUpdate();
         });
     }
 
@@ -95,7 +93,6 @@ public class VelocityClient implements ClientModInitializer {
                 break;
             }
         }
-        // wait for Enter from the command to be released first
         if (!bindArmed) {
             bindArmed = pressed == GLFW.GLFW_KEY_UNKNOWN && mc.currentScreen == null;
             return;
@@ -135,11 +132,17 @@ public class VelocityClient implements ClientModInitializer {
     }
 
     private static boolean auraEnabled() {
-        return false; // FILL: return your aura/triggerbot enabled flag, used by onlyAura
+        return false; // FILL: aura/triggerbot acik mi, onlyAura icin
     }
 
     private static void send(Packet<?> packet) {
         if (mc.getNetworkHandler() != null) mc.getNetworkHandler().sendPacket(packet);
+    }
+
+    private static void apply(double x, double y, double z) {
+        mc.execute(() -> {
+            if (mc.player != null) mc.player.setVelocity(x, y, z);
+        });
     }
 
     /** @return true if the packet must be dropped */
@@ -158,16 +161,17 @@ public class VelocityClient implements ClientModInitializer {
 
         if (p instanceof EntityVelocityUpdateS2CPacket pac
                 && pac.getEntityId() == player.getId() && (!onlyAura || auraEnabled())) {
-            VelocityPacketAccessor acc = (VelocityPacketAccessor) pac;
+            double vx = pac.getVelocityX();
+            double vy = pac.getVelocityY();
+            double vz = pac.getVelocityZ();
             switch (mode) {
                 case Matrix -> {
+                    cancel = true;
                     if (!flag) {
-                        cancel = true;
                         flag = true;
                     } else {
                         flag = false;
-                        acc.setMotionX((int) (pac.getVelocityX() * (-0.1d)));
-                        acc.setMotionZ((int) (pac.getVelocityZ() * (-0.1d)));
+                        apply(vx * -0.1, vy, vz * -0.1);
                     }
                 }
                 case Cancel -> cancel = true;
@@ -176,25 +180,21 @@ public class VelocityClient implements ClientModInitializer {
                     send(new PlayerMoveC2SPacket.PositionAndOnGround(player.getX(), -999.0d, player.getZ(), true));
                 }
                 case Custom -> {
-                    acc.setMotionX((int) ((((float) pac.getVelocityX()) * horizontal) / 100.0f));
-                    acc.setMotionY((int) ((((float) pac.getVelocityY()) * vertical) / 100.0f));
-                    acc.setMotionZ((int) ((((float) pac.getVelocityZ()) * horizontal) / 100.0f));
+                    cancel = true;
+                    apply(vx * horizontal / 100.0, vy * vertical / 100.0, vz * horizontal / 100.0);
                 }
                 case Redirect -> {
-                    double vX = Math.abs(pac.getVelocityX());
-                    double vZ = Math.abs(pac.getVelocityZ());
-                    double[] dir = forward(vX + vZ);
-                    acc.setMotionX((int) dir[0]);
-                    acc.setMotionY(0);
-                    acc.setMotionZ((int) dir[1]);
+                    cancel = true;
+                    double[] dir = forward(Math.abs(vx) + Math.abs(vz));
+                    apply(dir[0], 0, dir[1]);
                 }
                 case OldGrim -> {
                     cancel = true;
                     grimTicks = 6;
                 }
                 case Jump -> {
-                    acc.setMotionX((int) ((((float) pac.getVelocityX()) * horizontal) / 100.0f));
-                    acc.setMotionZ((int) ((((float) pac.getVelocityZ()) * horizontal) / 100.0f));
+                    cancel = true;
+                    apply(vx * horizontal / 100.0, vy, vz * horizontal / 100.0);
                 }
                 case GrimNew -> {
                     cancel = true;
@@ -204,25 +204,9 @@ public class VelocityClient implements ClientModInitializer {
         }
 
         if (p instanceof ExplosionS2CPacket && explosions) {
-            ExplosionAccessor ex = (ExplosionAccessor) p;
-            switch (mode) {
-                case Cancel -> {
-                    ex.setMotionX(0.0f);
-                    ex.setMotionY(0.0f);
-                    ex.setMotionZ(0.0f);
-                }
-                case Custom -> {
-                    ex.setMotionX((ex.getMotionX() * horizontal) / 100.0f);
-                    ex.setMotionZ((ex.getMotionZ() * horizontal) / 100.0f);
-                    ex.setMotionY((ex.getMotionY() * vertical) / 100.0f);
-                }
-                case GrimNew -> {
-                    ex.setMotionX(0.0f);
-                    ex.setMotionY(0.0f);
-                    ex.setMotionZ(0.0f);
-                    flag = true;
-                }
-                default -> { }
+            if (mode == Mode.Cancel || mode == Mode.GrimNew) {
+                cancel = true;
+                if (mode == Mode.GrimNew) flag = true;
             }
         }
 
@@ -284,9 +268,8 @@ public class VelocityClient implements ClientModInitializer {
             case GrimNew -> {
                 if (flag) {
                     if (ccCooldown <= 0) {
-                        ClientPlayerAccessor last = (ClientPlayerAccessor) player;
                         send(new PlayerMoveC2SPacket.Full(player.getX(), player.getY(), player.getZ(),
-                                last.getLastYaw(), last.getLastPitch(), player.isOnGround()));
+                                player.getYaw(), player.getPitch(), player.isOnGround()));
                         send(new PlayerActionC2SPacket(PlayerActionC2SPacket.Action.STOP_DESTROY_BLOCK,
                                 BlockPos.ofFloored(player.getPos()), Direction.DOWN));
                     }
