@@ -12,7 +12,6 @@
       "com.example.hptotem.TriggerBotClient",
       "com.example.hptotem.AimAssistClient",
       "com.example.hptotem.LoCokClient",
-      "com.example.hptotem.ElytraClient",
       "com.example.hptotem.CombatClient"
     ]
   },
