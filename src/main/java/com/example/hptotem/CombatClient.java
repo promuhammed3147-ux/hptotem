@@ -27,7 +27,7 @@ import static net.fabricmc.fabric.api.client.command.v2.ClientCommandManager.arg
 import static net.fabricmc.fabric.api.client.command.v2.ClientCommandManager.literal;
 
 public class CombatClient implements ClientModInitializer {
-    private boolean aim, trigger;
+    private boolean aim, trigger, aimWasDown, triggerWasDown;
     private double fov = 60, aimRange = 4.0, speed = 4, triggerRange = 3.0;
     private int delay = 100;
     private long lastAttack;
@@ -45,7 +45,7 @@ public class CombatClient implements ClientModInitializer {
 
         ClientCommandRegistrationCallback.EVENT.register((d, access) -> {
             d.register(literal("a1")
-                .executes(c -> { aim = !aim; return say(c.getSource(), "Aim: " + aim); })
+                .executes(c -> { aim = !aim; return 1; })
                 .then(literal("fov").then(argument("v", DoubleArgumentType.doubleArg(1, 180))
                     .executes(c -> { fov = DoubleArgumentType.getDouble(c, "v"); return say(c.getSource(), "FOV: " + fov); })))
                 .then(literal("mesafe").then(argument("v", DoubleArgumentType.doubleArg(1, 6))
@@ -56,7 +56,7 @@ public class CombatClient implements ClientModInitializer {
                     .executes(c -> bind(c.getSource(), aimKey, StringArgumentType.getString(c, "tus"))))));
 
             d.register(literal("t1")
-                .executes(c -> { trigger = !trigger; return say(c.getSource(), "Trigger: " + trigger); })
+                .executes(c -> { trigger = !trigger; return 1; })
                 .then(literal("delay").then(argument("ms", IntegerArgumentType.integer(0, 2000))
                     .executes(c -> { delay = IntegerArgumentType.getInteger(c, "ms"); return say(c.getSource(), "Delay: " + delay + " ms"); })))
                 .then(literal("mesafe").then(argument("v", DoubleArgumentType.doubleArg(1, 3))
@@ -102,15 +102,28 @@ public class CombatClient implements ClientModInitializer {
         return say(s, (add ? "Eklendi: " : "Silindi: ") + name);
     }
 
+    private boolean down(MinecraftClient mc, KeyBinding key) {
+        InputUtil.Key bound = KeyBindingHelper.getBoundKeyOf(key);
+        return bound.getCategory() == InputUtil.Type.KEYSYM
+            && bound.getCode() != InputUtil.UNKNOWN_KEY.getCode()
+            && InputUtil.isKeyPressed(mc.getWindow().getHandle(), bound.getCode());
+    }
+
     private boolean valid(MinecraftClient mc, PlayerEntity e) {
         return e != mc.player && e.isAlive() && !e.isInvisible() && !e.isSpectator()
             && !friends.contains(e.getGameProfile().getName().toLowerCase());
     }
 
     private void tick(MinecraftClient mc) {
-        while (aimKey.wasPressed()) { aim = !aim; if (mc.player != null) mc.player.sendMessage(Text.literal("Aim: " + aim), true); }
-        while (triggerKey.wasPressed()) { trigger = !trigger; if (mc.player != null) mc.player.sendMessage(Text.literal("Trigger: " + trigger), true); }
         if (mc.player == null || mc.world == null || mc.interactionManager == null || mc.currentScreen != null) return;
+
+        // Aynı tuş ikisine de atanabilsin diye tuşlar ayrı ayrı okunuyor
+        boolean aimNow = down(mc, aimKey);
+        boolean triggerNow = down(mc, triggerKey);
+        if (aimNow && !aimWasDown) aim = !aim;
+        if (triggerNow && !triggerWasDown) trigger = !trigger;
+        aimWasDown = aimNow;
+        triggerWasDown = triggerNow;
 
         if (aim) {
             PlayerEntity best = null;
