@@ -21,6 +21,7 @@ import net.minecraft.util.math.MathHelper;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.LinkedHashSet;
+import java.util.Random;
 import java.util.Set;
 
 import static net.fabricmc.fabric.api.client.command.v2.ClientCommandManager.argument;
@@ -31,6 +32,7 @@ public class CombatClient implements ClientModInitializer {
     private double fov = 60, aimRange = 4.0, speed = 4, triggerRange = 3.0;
     private int delay = 100;
     private long lastAttack;
+    private final Random rnd = new Random();
     private final Set<String> friends = new LinkedHashSet<>();
     private final Path friendFile = FabricLoader.getInstance().getConfigDir().resolve("combat-friends.txt");
     private KeyBinding aimKey, triggerKey;
@@ -145,9 +147,21 @@ public class CombatClient implements ClientModInitializer {
                 }
             }
             if (best != null) {
-                float max = (float) speed;
-                mc.player.setYaw(mc.player.getYaw() + MathHelper.clamp(bestDiff, -max, max));
-                mc.player.setPitch(mc.player.getPitch() + MathHelper.clamp(bestPitch, -max, max));
+                // Yumusak donus: adim buyuklugu "hiz" ayariyla sinirli, hedefe yaklastikca
+                // yavaslar ve her tick hafif degisken olur. Yaw ve pitch ayni oranda
+                // ilerler, boylece nisan dogrusal bir yolla hedefe gider.
+                float dist = mc.player.distanceTo(best);
+                float distFactor = MathHelper.clamp(dist / 2.0f, 0.1f, 1.0f);
+                float variation = 0.7f + rnd.nextFloat() * 0.3f;
+                float maxStep = (float) speed * distFactor * variation;
+
+                float mag = (float) Math.hypot(bestDiff, bestPitch);
+                if (mag > 0.001f) {
+                    float limitYaw = Math.abs(bestDiff / mag) * maxStep;
+                    float limitPitch = Math.abs(bestPitch / mag) * maxStep;
+                    mc.player.setYaw(mc.player.getYaw() + MathHelper.clamp(bestDiff, -limitYaw, limitYaw));
+                    mc.player.setPitch(mc.player.getPitch() + MathHelper.clamp(bestPitch, -limitPitch, limitPitch));
+                }
             }
         }
 
