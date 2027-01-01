@@ -12,7 +12,8 @@
       "com.example.hptotem.TriggerBotClient",
       "com.example.hptotem.AimAssistClient",
       "com.example.hptotem.LoCokClient",
-      "com.example.hptotem.CombatClient"
+      "com.example.hptotem.CombatClient",
+      "com.example.hptotem.SohbetClient"
     ]
   },
   "depends": {
